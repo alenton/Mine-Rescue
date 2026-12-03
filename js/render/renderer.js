@@ -1773,7 +1773,8 @@ export class GameRenderer {
         '#38bdf8',
         `SECTOR ${hud.sectorCode}: ${hud.levelName.toUpperCase()}`,
         `TRAPPED MINERS: ${hud.totalWorkers}   ·   OXYGEN: ${Math.round(hud.maxTime)}s   ·   DIFFICULTY: ${hud.difficultyLabel}`,
-        'PRESS [ENTER], [SPACE], OR CLICK TO DEPLOY'
+        'PRESS [ENTER], [SPACE], OR CLICK TO DEPLOY',
+        hud.briefingNote || ''
       );
     } else if (hud.mode === GAME_STATES.LEVEL_COMPLETE) {
       this._renderModalBox(
@@ -1815,12 +1816,12 @@ export class GameRenderer {
     }
   }
 
-  _renderModalBox(ctx, accent, title, subtitle, prompt) {
+  _renderModalBox(ctx, accent, title, subtitle, prompt, detailNote = '') {
     ctx.fillStyle = 'rgba(4, 6, 10, 0.76)';
     ctx.fillRect(0, 62, this.width, this.height - 62);
 
-    const bw = 620;
-    const bh = 160;
+    const bw = 660;
+    const bh = detailNote ? 186 : 160;
     const bx = (this.width - bw) * 0.5;
     const by = (this.height - bh) * 0.5 + 14;
 
@@ -1840,8 +1841,15 @@ export class GameRenderer {
     ctx.fillStyle = '#cbd5e1';
     ctx.fillText(subtitle, this.width * 0.5, by + 76);
 
+    if (detailNote) {
+      ctx.font = '12px "Cascadia Mono", Consolas, monospace';
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(detailNote, this.width * 0.5, by + 108);
+    }
+
+    ctx.font = '13px "Cascadia Mono", Consolas, monospace';
     ctx.fillStyle = '#f8fafc';
-    ctx.fillText(prompt, this.width * 0.5, by + 114);
+    ctx.fillText(prompt, this.width * 0.5, by + (detailNote ? 144 : 114));
     ctx.textAlign = 'left';
   }
 

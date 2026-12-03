@@ -16,6 +16,7 @@ import { OxygenPressureSystem } from './engine/oxygen.js';
 import { SonarSystem } from './engine/sonar.js';
 import { GameRenderer } from './render/renderer.js';
 import { MineAudioSynth } from './audio/synth.js';
+import { getLevelConfig, buildLevelTileMap } from './config/levels.js';
 
 export const LOGICAL_WIDTH = GRID_PIXEL_WIDTH;
 export const LOGICAL_HEIGHT = GRID_PIXEL_HEIGHT;
@@ -551,6 +552,7 @@ export function createGameRuntime({
   windowObj = typeof window !== 'undefined' ? window : null,
   documentObj = typeof document !== 'undefined' ? document : null,
   initialMode = GAME_STATES.TITLE,
+  initialLevel = null,
   createOffscreenCanvas = undefined,
   audioContextFactory = undefined,
 } = {}) {
@@ -567,7 +569,8 @@ export function createGameRuntime({
   input.attach(windowObj, canvas, documentObj);
 
   const fsm = new GameStateMachine({ initialMode });
-  const tileMap = TileMap.createBlank(TILE_TYPES.EMPTY, true);
+  let tileMap = TileMap.createBlank(TILE_TYPES.EMPTY, true);
+  let activeLevelConfig = null;
   const workers = new WorkerManager();
   const hazards = new HazardManager();
   const oxygen = new OxygenPressureSystem();
@@ -598,6 +601,56 @@ export function createGameRuntime({
 
   applyCanvasScale();
 
+  const applyLevelEntities = (cfg) => {
+    activeLevelConfig = cfg;
+    tileMap = buildLevelTileMap(cfg);
+    player.reset(cfg.playerSpawn.x, cfg.playerSpawn.y, cfg.playerSpawn.facingAngle || 0);
+    workers.loadWorkers(cfg.workers, {
+      rescueMode: cfg.rescueMode,
+      stabilizeDuration: cfg.stabilizeDuration,
+      autoProximityPickup: cfg.autoProximityPickup,
+    });
+    hazards.configure({
+      stressMultiplier: cfg.stressMultiplier,
+      collapseDamage: cfg.collapseDamage,
+      boulderCount: cfg.boulderCount,
+      bulkheads: cfg.bulkheads || [],
+      tectonicShifts: cfg.tectonicShifts || null,
+    });
+    hazards.reset(tileMap);
+    oxygen.loadCanisters(cfg.canisters || []);
+    sonar.reset();
+    renderer.resetFog();
+    renderer.resetEffects();
+  };
+
+  const loadLevel = (levelIndex, { enterBriefing = true, resetScore = false } = {}) => {
+    const cfg = getLevelConfig(levelIndex);
+    if (!cfg) {
+      if (resetScore) {
+        fsm.startNewGame(levelIndex);
+      } else {
+        fsm.prepareLevel(levelIndex, null, { enterBriefing });
+      }
+      return false;
+    }
+
+    applyLevelEntities(cfg);
+    if (resetScore) {
+      fsm.startNewGame(levelIndex, cfg);
+    } else {
+      fsm.prepareLevel(levelIndex, cfg, { enterBriefing });
+    }
+    if (!enterBriefing && fsm.mode === GAME_STATES.LEVEL_BRIEFING) {
+      fsm.startPlay();
+    }
+    return true;
+  };
+
+  if (Number.isInteger(initialLevel)) {
+    loadLevel(initialLevel, { enterBriefing: initialMode === GAME_STATES.LEVEL_BRIEFING, resetScore: true });
+  }
+
   const unlockAudioGesture = () => {
     synth.unlock();
     if (fsm.isGameplayState()) {
@@ -619,7 +672,10 @@ export function createGameRuntime({
     sonar.reset();
     renderer.resetFog();
     renderer.resetEffects();
-    player.reset(LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5, 0);
+    const spawnX = activeLevelConfig ? activeLevelConfig.playerSpawn.x : LOGICAL_WIDTH * 0.5;
+    const spawnY = activeLevelConfig ? activeLevelConfig.playerSpawn.y : LOGICAL_HEIGHT * 0.5;
+    const spawnAngle = activeLevelConfig ? activeLevelConfig.playerSpawn.facingAngle || 0 : 0;
+    player.reset(spawnX, spawnY, spawnAngle);
     actorState.sonarPulse = 0;
     actorState.extractFlash = 0;
     synth.setPaused(false);
@@ -637,7 +693,7 @@ export function createGameRuntime({
       synth.stopAmbientDrone();
       if (advanceTriggered || tickInput.sonarPressed) {
         synth.unlock();
-        fsm.startNewGame(1);
+        loadLevel(1, { enterBriefing: true, resetScore: true });
       }
       fsm.tick(dt);
       return;
@@ -657,8 +713,14 @@ export function createGameRuntime({
     if (fsm.mode === GAME_STATES.LEVEL_COMPLETE) {
       synth.stopAmbientDrone();
       if (advanceTriggered || tickInput.sonarPressed) {
-        resetActorPose();
-        fsm.advanceToNextLevel();
+        const nextIdx = fsm.currentLevelIndex + 1;
+        const nextCfg = getLevelConfig(nextIdx);
+        const nextMode = fsm.advanceToNextLevel(nextCfg);
+        if (nextMode === GAME_STATES.LEVEL_BRIEFING && nextCfg) {
+          applyLevelEntities(nextCfg);
+        } else {
+          resetActorPose();
+        }
       }
       fsm.tick(dt);
       return;
@@ -669,12 +731,12 @@ export function createGameRuntime({
       if (tickInput.restartPressed) {
         resetActorPose();
         actorState.restartCount += 1;
-        fsm.retryLevel(null, { skipBriefing: true });
+        fsm.retryLevel(activeLevelConfig, { skipBriefing: true });
         synth.startAmbientDrone();
       } else if (advanceTriggered) {
         resetActorPose();
         actorState.restartCount += 1;
-        fsm.retryLevel(null, { skipBriefing: false });
+        fsm.retryLevel(activeLevelConfig, { skipBriefing: false });
       }
       fsm.tick(dt);
       renderer.processStepEvents(dt, { hazards, hud: fsm.getHudState() });
@@ -695,7 +757,7 @@ export function createGameRuntime({
     if (tickInput.restartPressed) {
       resetActorPose();
       actorState.restartCount += 1;
-      fsm.retryLevel(null, { skipBriefing: true });
+      fsm.retryLevel(activeLevelConfig, { skipBriefing: true });
       synth.startAmbientDrone();
       return;
     }
@@ -896,13 +958,14 @@ export function createGameRuntime({
     input,
     fsm,
     player,
-    tileMap,
+    get tileMap() { return tileMap; },
     workers,
     hazards,
     oxygen,
     sonar,
     synth,
     renderer,
+    loadLevel,
     getState: () => {
       const hud = fsm.getHudState();
       const playerSnap = player.getSnapshot();

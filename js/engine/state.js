@@ -107,11 +107,14 @@ function normalizeLevelConfig(levelIndex, config = null) {
     ? src.difficultyLabel.trim()
     : DEFAULT_LEVEL_DEFAULTS.difficultyLabel;
 
+  const briefingNote = typeof src.briefingNote === 'string' ? src.briefingNote.trim() : '';
+
   return {
     id: levelIndex,
     name,
     sectorCode: code,
     difficultyLabel,
+    briefingNote,
     totalWorkers,
     timeLimit,
     structuralIntegrity,
@@ -169,6 +172,7 @@ export class GameStateMachine {
         name: initialConfig.name,
         sectorCode: initialConfig.sectorCode,
         difficultyLabel: initialConfig.difficultyLabel,
+        briefingNote: initialConfig.briefingNote,
       },
       stageShift: {
         active: initialMode === GAME_STATES.STAGE_SHIFT_WARNING,
@@ -290,6 +294,7 @@ export class GameStateMachine {
       name: normalized.name,
       sectorCode: normalized.sectorCode,
       difficultyLabel: normalized.difficultyLabel,
+      briefingNote: normalized.briefingNote,
     };
     this._state.lastLevelConfig = normalized;
     this._state.stageShift = {
@@ -673,6 +678,7 @@ export class GameStateMachine {
       levelName: s.levelMeta.name,
       sectorCode: s.levelMeta.sectorCode,
       difficultyLabel: s.levelMeta.difficultyLabel,
+      briefingNote: s.levelMeta.briefingNote || '',
       score: s.score,
       bestScore: s.bestScore,
       rescuedCount: s.rescuedCount,
