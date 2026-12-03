@@ -478,9 +478,9 @@ export class GameStateMachine {
     this._state.remainingTime = clamp(
       this._state.remainingTime + seconds,
       0,
-      this._state.maxTime * 1.25
+      this._state.maxTime + 30
     );
-    this._emit('hud_change', { reason: 'oxygen_added' });
+    this._emit('hud_change', { reason: 'oxygen_added', seconds });
     return this._state.remainingTime;
   }
 
@@ -612,7 +612,7 @@ export class GameStateMachine {
 
   tick(dt) {
     if (!Number.isFinite(dt) || dt < 0) {
-      return { shiftReady: false, expired: false };
+      return { shiftReady: false, expired: false, totalCollapse: false, countdownTick: null };
     }
 
     if (!this._state.paused) {
@@ -620,12 +620,24 @@ export class GameStateMachine {
     }
 
     if (!this.isRunningGameplay()) {
-      return { shiftReady: false, expired: false };
+      return { shiftReady: false, expired: false, totalCollapse: false, countdownTick: null };
     }
+
+    const prevWholeSecond = Math.ceil(this._state.remainingTime);
 
     this._state.levelElapsed += dt;
     this._state.remainingTime = Math.max(0, this._state.remainingTime - dt);
     this._state.sonarCooldown = Math.max(0, this._state.sonarCooldown - dt);
+
+    const nextWholeSecond = Math.ceil(this._state.remainingTime);
+    let countdownTick = null;
+    if (nextWholeSecond < prevWholeSecond && nextWholeSecond > 0 && nextWholeSecond <= 15) {
+      countdownTick = nextWholeSecond;
+      this._emit('countdown_tick', {
+        remainingSeconds: nextWholeSecond,
+        critical: nextWholeSecond <= 10,
+      });
+    }
 
     let shiftReady = false;
     if (this._state.mode === GAME_STATES.STAGE_SHIFT_WARNING) {
@@ -635,15 +647,16 @@ export class GameStateMachine {
 
     if (this._state.structuralIntegrity <= 0) {
       this.triggerGameOver(FAILURE_REASONS.COLLAPSED, 'Structural integrity dropped to 0%');
-      return { shiftReady: false, expired: true };
+      return { shiftReady: false, expired: true, totalCollapse: true, countdownTick };
     }
 
     if (this._state.remainingTime <= 0) {
-      this.triggerGameOver(FAILURE_REASONS.SUFFOCATED, 'Oxygen countdown reached 00:00');
-      return { shiftReady: false, expired: true };
+      this._state.structuralIntegrity = 0;
+      this.triggerGameOver(FAILURE_REASONS.SUFFOCATED, 'Oxygen countdown expired — total mine collapse');
+      return { shiftReady: false, expired: true, totalCollapse: true, countdownTick: 0 };
     }
 
-    return { shiftReady, expired: false };
+    return { shiftReady, expired: false, totalCollapse: false, countdownTick };
   }
 
   getHudState() {

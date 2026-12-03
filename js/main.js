@@ -15,6 +15,7 @@ import {
 import { PlayerRescuer } from './engine/player.js';
 import { computeHeadlampVisibility } from './engine/collision.js';
 import { HazardManager } from './engine/hazards.js';
+import { OxygenPressureSystem } from './engine/oxygen.js';
 
 export const LOGICAL_WIDTH = GRID_PIXEL_WIDTH;
 export const LOGICAL_HEIGHT = GRID_PIXEL_HEIGHT;
@@ -550,7 +551,7 @@ function formatClock(seconds) {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
 }
 
-function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMap, hazards) {
+function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMap, hazards, oxygen) {
   ctx.fillStyle = '#05080d';
   ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
@@ -632,6 +633,31 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMa
     }
     ctx.closePath();
     ctx.fill();
+
+    if (oxygen) {
+      for (const c of oxygen.getCanisters()) {
+        if (c.collected) {
+          if (c.collectFlash > 0) {
+            ctx.strokeStyle = `rgba(34, 211, 238, ${c.collectFlash.toFixed(3)})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, c.radius + (1 - c.collectFlash) * 20, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          continue;
+        }
+        const glow = 0.35 + Math.sin(c.pulsePhase) * 0.2;
+        ctx.fillStyle = `rgba(34, 211, 238, ${glow.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, c.radius + 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#06b6d4';
+        ctx.fillRect(c.x - 5, c.y - 7, 10, 14);
+        ctx.strokeStyle = '#cffafe';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(c.x - 5.5, c.y - 7.5, 11, 15);
+      }
+    }
 
     if (hazards) {
       for (const m of hazards.getDustMotes()) {
@@ -716,6 +742,31 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMa
     ctx.fillStyle = 'rgba(4, 6, 10, 0.72)';
     ctx.fillRect(0, 96, LOGICAL_WIDTH, LOGICAL_HEIGHT - 96);
     ctx.textAlign = 'center';
+    if (oxygen) {
+      for (const c of oxygen.getCanisters()) {
+        if (c.collected) {
+          if (c.collectFlash > 0) {
+            ctx.strokeStyle = `rgba(34, 211, 238, ${c.collectFlash.toFixed(3)})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, c.radius + (1 - c.collectFlash) * 20, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          continue;
+        }
+        const glow = 0.35 + Math.sin(c.pulsePhase) * 0.2;
+        ctx.fillStyle = `rgba(34, 211, 238, ${glow.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, c.radius + 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#06b6d4';
+        ctx.fillRect(c.x - 5, c.y - 7, 10, 14);
+        ctx.strokeStyle = '#cffafe';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(c.x - 5.5, c.y - 7.5, 11, 15);
+      }
+    }
+
     if (hazards) {
       for (const m of hazards.getDustMotes()) {
         ctx.fillStyle = `rgba(203, 186, 154, ${m.alpha.toFixed(3)})`;
@@ -756,6 +807,31 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMa
       LOGICAL_WIDTH * 0.5,
       LOGICAL_HEIGHT * 0.5 - 6
     );
+    if (oxygen) {
+      for (const c of oxygen.getCanisters()) {
+        if (c.collected) {
+          if (c.collectFlash > 0) {
+            ctx.strokeStyle = `rgba(34, 211, 238, ${c.collectFlash.toFixed(3)})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, c.radius + (1 - c.collectFlash) * 20, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          continue;
+        }
+        const glow = 0.35 + Math.sin(c.pulsePhase) * 0.2;
+        ctx.fillStyle = `rgba(34, 211, 238, ${glow.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, c.radius + 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#06b6d4';
+        ctx.fillRect(c.x - 5, c.y - 7, 10, 14);
+        ctx.strokeStyle = '#cffafe';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(c.x - 5.5, c.y - 7.5, 11, 15);
+      }
+    }
+
     if (hazards) {
       for (const m of hazards.getDustMotes()) {
         ctx.fillStyle = `rgba(203, 186, 154, ${m.alpha.toFixed(3)})`;
@@ -829,6 +905,31 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMa
   if (hud.paused) {
     ctx.fillStyle = 'rgba(4, 6, 10, 0.65)';
     ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    if (oxygen) {
+      for (const c of oxygen.getCanisters()) {
+        if (c.collected) {
+          if (c.collectFlash > 0) {
+            ctx.strokeStyle = `rgba(34, 211, 238, ${c.collectFlash.toFixed(3)})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(c.x, c.y, c.radius + (1 - c.collectFlash) * 20, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          continue;
+        }
+        const glow = 0.35 + Math.sin(c.pulsePhase) * 0.2;
+        ctx.fillStyle = `rgba(34, 211, 238, ${glow.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, c.radius + 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#06b6d4';
+        ctx.fillRect(c.x - 5, c.y - 7, 10, 14);
+        ctx.strokeStyle = '#cffafe';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(c.x - 5.5, c.y - 7.5, 11, 15);
+      }
+    }
+
     if (hazards) {
       for (const m of hazards.getDustMotes()) {
         ctx.fillStyle = `rgba(203, 186, 154, ${m.alpha.toFixed(3)})`;
@@ -878,6 +979,7 @@ export function createGameRuntime({
   const fsm = new GameStateMachine({ initialMode });
   const tileMap = TileMap.createBlank(TILE_TYPES.EMPTY, true);
   const hazards = new HazardManager();
+  const oxygen = new OxygenPressureSystem();
   const player = new PlayerRescuer({
     x: LOGICAL_WIDTH * 0.5,
     y: LOGICAL_HEIGHT * 0.5,
@@ -901,6 +1003,7 @@ export function createGameRuntime({
   const resetActorPose = () => {
     tileMap.reset();
     hazards.reset(tileMap);
+    oxygen.reset();
     player.reset(LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5, 0);
     actorState.sonarPulse = 0;
     actorState.extractFlash = 0;
@@ -977,6 +1080,9 @@ export function createGameRuntime({
 
     const stepResult = fsm.tick(dt);
     if (stepResult.expired) {
+      if (stepResult.totalCollapse) {
+        hazards.triggerTotalCollapse(tileMap, player);
+      }
       return;
     }
 
@@ -995,6 +1101,7 @@ export function createGameRuntime({
     }
 
     hazards.update(dt, { player, tileMap, fsm });
+    oxygen.update(dt, { player, tileMap, fsm, hazards });
 
     if (tickInput.extractPressed) {
       actorState.extractFlash = 1;
@@ -1012,7 +1119,7 @@ export function createGameRuntime({
       radius: player.radius,
       aimAngle: player.aimAngle,
     };
-    renderShellTelemetry(ctx, renderActor, fsm.getHudState(), renderMeta, input.peekState(), tileMap, hazards);
+    renderShellTelemetry(ctx, renderActor, fsm.getHudState(), renderMeta, input.peekState(), tileMap, hazards, oxygen);
   };
 
   const loop = new FixedTimestepLoop({
@@ -1056,6 +1163,7 @@ export function createGameRuntime({
     player,
     tileMap,
     hazards,
+    oxygen,
     getState: () => {
       const hud = fsm.getHudState();
       const playerSnap = player.getSnapshot();

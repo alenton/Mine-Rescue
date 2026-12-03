@@ -360,6 +360,52 @@ export class HazardManager {
     return count;
   }
 
+  /**
+   * Executes total mine collapse when the level countdown timer hits zero.
+   */
+  triggerTotalCollapse(tileMap, player = null) {
+    this.cameraShake = 1.0;
+    let collapsedCount = 0;
+
+    if (tileMap) {
+      for (const cell of tileMap.cells) {
+        if (!cell.collapsed && (cell.type === TILE_TYPES.UNSTABLE || cell.type === TILE_TYPES.WEAK_WALL)) {
+          this._collapseCell(cell, tileMap, null, { collapses: [] });
+          collapsedCount += 1;
+        }
+      }
+    }
+
+    if (player) {
+      for (let i = 0; i < 4; i++) {
+        const angle = (i / 4) * Math.PI * 2;
+        this.boulders.push({
+          id: this._nextBoulderId++,
+          kind: 'boulder',
+          sourceCol: null,
+          sourceRow: null,
+          x: clamp(player.x + Math.cos(angle) * 14, 16, GRID_PIXEL_WIDTH - 16),
+          y: clamp(player.y + Math.sin(angle) * 14, 16, GRID_PIXEL_HEIGHT - 16),
+          vx: Math.cos(angle) * 20,
+          vy: Math.sin(angle) * 20,
+          z: 10,
+          vz: 120,
+          radius: 12,
+          active: true,
+          lethal: true,
+          impacted: false,
+          life: 1.1,
+          maxLife: 1.1,
+        });
+      }
+      for (let p = 0; p < 20; p++) {
+        this._spawnDustMote(player.x, player.y, { burst: true });
+      }
+    }
+
+    return { collapsedCount, totalCollapse: true };
+  }
+
   _syncBulkheadsToTileMap(tileMap) {
     if (!tileMap) return;
 
