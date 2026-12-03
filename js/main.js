@@ -14,6 +14,7 @@ import {
 } from './engine/tilemap.js';
 import { PlayerRescuer } from './engine/player.js';
 import { computeHeadlampVisibility } from './engine/collision.js';
+import { HazardManager } from './engine/hazards.js';
 
 export const LOGICAL_WIDTH = GRID_PIXEL_WIDTH;
 export const LOGICAL_HEIGHT = GRID_PIXEL_HEIGHT;
@@ -549,20 +550,24 @@ function formatClock(seconds) {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
 }
 
-function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMap) {
+function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMap, hazards) {
   ctx.fillStyle = '#05080d';
   ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
   if (tileMap) {
     for (let row = 0; row < GRID_ROWS; row++) {
       for (let col = 0; col < GRID_COLS; col++) {
+        const cell = tileMap.getCell(col, row);
+        const tx = col * TILE_SIZE;
+        const ty = row * TILE_SIZE;
         if (tileMap.isSolid(col, row)) {
-          const tx = col * TILE_SIZE;
-          const ty = row * TILE_SIZE;
-          ctx.fillStyle = '#111824';
+          ctx.fillStyle = cell && cell.rubble ? '#29221d' : '#111824';
           ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-          ctx.strokeStyle = '#1e293b';
+          ctx.strokeStyle = cell && cell.rubble ? '#574333' : '#1e293b';
           ctx.strokeRect(tx + 0.5, ty + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
+        } else if (cell && cell.type === TILE_TYPES.UNSTABLE && cell.telegraphIntensity > 0) {
+          ctx.fillStyle = `rgba(245, 158, 11, ${(0.12 + cell.telegraphIntensity * 0.28).toFixed(3)})`;
+          ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
         }
       }
     }
@@ -623,6 +628,23 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMa
     }
     ctx.closePath();
     ctx.fill();
+
+    if (hazards) {
+      for (const m of hazards.getDustMotes()) {
+        ctx.fillStyle = `rgba(203, 186, 154, ${m.alpha.toFixed(3)})`;
+        ctx.fillRect(m.x - m.size * 0.5, m.y - m.size * 0.5, m.size, m.size);
+      }
+      for (const b of hazards.getActiveHazards()) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = b.lethal ? '#b45309' : '#78716c';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y - b.z * 0.35, b.radius * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
 
     ctx.fillStyle = '#f59e0b';
     ctx.beginPath();
@@ -690,6 +712,23 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMa
     ctx.fillStyle = 'rgba(4, 6, 10, 0.72)';
     ctx.fillRect(0, 96, LOGICAL_WIDTH, LOGICAL_HEIGHT - 96);
     ctx.textAlign = 'center';
+    if (hazards) {
+      for (const m of hazards.getDustMotes()) {
+        ctx.fillStyle = `rgba(203, 186, 154, ${m.alpha.toFixed(3)})`;
+        ctx.fillRect(m.x - m.size * 0.5, m.y - m.size * 0.5, m.size, m.size);
+      }
+      for (const b of hazards.getActiveHazards()) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = b.lethal ? '#b45309' : '#78716c';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y - b.z * 0.35, b.radius * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     ctx.fillStyle = '#f59e0b';
     ctx.font = 'bold 34px "Cascadia Mono", Consolas, monospace';
     ctx.fillText('MINE RESCUE', LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 - 52);
@@ -713,6 +752,23 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMa
       LOGICAL_WIDTH * 0.5,
       LOGICAL_HEIGHT * 0.5 - 6
     );
+    if (hazards) {
+      for (const m of hazards.getDustMotes()) {
+        ctx.fillStyle = `rgba(203, 186, 154, ${m.alpha.toFixed(3)})`;
+        ctx.fillRect(m.x - m.size * 0.5, m.y - m.size * 0.5, m.size, m.size);
+      }
+      for (const b of hazards.getActiveHazards()) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = b.lethal ? '#b45309' : '#78716c';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y - b.z * 0.35, b.radius * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     ctx.fillStyle = '#f59e0b';
     ctx.fillText('PRESS [ENTER], [SPACE], OR CLICK TO DEPLOY', LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 + 32);
     ctx.textAlign = 'left';
@@ -769,6 +825,23 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMa
   if (hud.paused) {
     ctx.fillStyle = 'rgba(4, 6, 10, 0.65)';
     ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    if (hazards) {
+      for (const m of hazards.getDustMotes()) {
+        ctx.fillStyle = `rgba(203, 186, 154, ${m.alpha.toFixed(3)})`;
+        ctx.fillRect(m.x - m.size * 0.5, m.y - m.size * 0.5, m.size, m.size);
+      }
+      for (const b of hazards.getActiveHazards()) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = b.lethal ? '#b45309' : '#78716c';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y - b.z * 0.35, b.radius * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     ctx.fillStyle = '#f59e0b';
     ctx.font = 'bold 24px "Cascadia Mono", Consolas, monospace';
     ctx.textAlign = 'center';
@@ -800,6 +873,7 @@ export function createGameRuntime({
 
   const fsm = new GameStateMachine({ initialMode });
   const tileMap = TileMap.createBlank(TILE_TYPES.EMPTY, true);
+  const hazards = new HazardManager();
   const player = new PlayerRescuer({
     x: LOGICAL_WIDTH * 0.5,
     y: LOGICAL_HEIGHT * 0.5,
@@ -822,6 +896,7 @@ export function createGameRuntime({
 
   const resetActorPose = () => {
     tileMap.reset();
+    hazards.reset();
     player.reset(LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5, 0);
     actorState.sonarPulse = 0;
     actorState.extractFlash = 0;
@@ -910,9 +985,12 @@ export function createGameRuntime({
 
     if (tickInput.sonarPressed && fsm.triggerSonar()) {
       actorState.sonarPulse = 1;
+      hazards.notifySonarPing(player.x, player.y, tileMap);
     } else if (actorState.sonarPulse > 0) {
       actorState.sonarPulse = Math.max(0, actorState.sonarPulse - dt * 1.6);
     }
+
+    hazards.update(dt, { player, tileMap, fsm });
 
     if (tickInput.extractPressed) {
       actorState.extractFlash = 1;
@@ -930,7 +1008,7 @@ export function createGameRuntime({
       radius: player.radius,
       aimAngle: player.aimAngle,
     };
-    renderShellTelemetry(ctx, renderActor, fsm.getHudState(), renderMeta, input.peekState(), tileMap);
+    renderShellTelemetry(ctx, renderActor, fsm.getHudState(), renderMeta, input.peekState(), tileMap, hazards);
   };
 
   const loop = new FixedTimestepLoop({
@@ -973,6 +1051,7 @@ export function createGameRuntime({
     fsm,
     player,
     tileMap,
+    hazards,
     getState: () => {
       const hud = fsm.getHudState();
       const playerSnap = player.getSnapshot();
