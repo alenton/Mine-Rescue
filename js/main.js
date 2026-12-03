@@ -1,3 +1,9 @@
+import {
+  GAME_STATES,
+  FAILURE_REASONS,
+  GameStateMachine,
+} from './engine/state.js';
+
 export const LOGICAL_WIDTH = 960;
 export const LOGICAL_HEIGHT = 640;
 export const FIXED_HZ = 60;
@@ -524,7 +530,15 @@ export function configureHiDpiCanvas(canvas, ctx, windowObj = window, maxDpr = M
   return { dpr, backingWidth, backingHeight };
 }
 
-function renderShellTelemetry(ctx, state, renderMeta, inputSnapshot) {
+function formatClock(seconds) {
+  const clamped = Math.max(0, seconds);
+  const mins = Math.floor(clamped / 60);
+  const secs = Math.floor(clamped % 60);
+  const tenths = Math.floor((clamped % 1) * 10);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
+}
+
+function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot) {
   ctx.fillStyle = '#05080d';
   ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
@@ -541,54 +555,58 @@ function renderShellTelemetry(ctx, state, renderMeta, inputSnapshot) {
   }
   ctx.stroke();
 
-  if (state.sonarPulse > 0) {
-    const progress = 1 - state.sonarPulse;
-    const radius = 18 + progress * 210;
-    ctx.strokeStyle = `rgba(56, 189, 248, ${(state.sonarPulse * 0.75).toFixed(3)})`;
-    ctx.lineWidth = 2;
+  const isPlayable = hud.mode === GAME_STATES.PLAYING || hud.mode === GAME_STATES.STAGE_SHIFT_WARNING;
+
+  if (isPlayable) {
+    if (actor.sonarPulse > 0) {
+      const progress = 1 - actor.sonarPulse;
+      const radius = 18 + progress * 210;
+      ctx.strokeStyle = `rgba(56, 189, 248, ${(actor.sonarPulse * 0.75).toFixed(3)})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(actor.probeX, actor.probeY, radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    if (actor.extractFlash > 0) {
+      ctx.strokeStyle = `rgba(52, 211, 153, ${(actor.extractFlash * 0.85).toFixed(3)})`;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(actor.probeX - 18, actor.probeY - 18, 36, 36);
+    }
+
+    const aimAngle = inputSnapshot.mouse.hasMoved
+      ? Math.atan2(inputSnapshot.mouse.y - actor.probeY, inputSnapshot.mouse.x - actor.probeX)
+      : actor.facingAngle;
+
+    ctx.save();
+    ctx.translate(actor.probeX, actor.probeY);
+    ctx.rotate(aimAngle);
+    const coneGrad = ctx.createRadialGradient(0, 0, 6, 0, 0, 170);
+    coneGrad.addColorStop(0, 'rgba(245, 158, 11, 0.28)');
+    coneGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+    ctx.fillStyle = coneGrad;
     ctx.beginPath();
-    ctx.arc(state.probeX, state.probeY, radius, 0, Math.PI * 2);
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, 170, -0.38, 0.38);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.arc(actor.probeX, actor.probeY, 8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#fde68a';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(actor.probeX, actor.probeY);
+    ctx.lineTo(
+      actor.probeX + Math.cos(aimAngle) * 16,
+      actor.probeY + Math.sin(aimAngle) * 16
+    );
     ctx.stroke();
   }
-
-  if (state.extractFlash > 0) {
-    ctx.strokeStyle = `rgba(52, 211, 153, ${(state.extractFlash * 0.85).toFixed(3)})`;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(state.probeX - 18, state.probeY - 18, 36, 36);
-  }
-
-  const aimAngle = inputSnapshot.mouse.hasMoved
-    ? Math.atan2(inputSnapshot.mouse.y - state.probeY, inputSnapshot.mouse.x - state.probeX)
-    : state.facingAngle;
-
-  ctx.save();
-  ctx.translate(state.probeX, state.probeY);
-  ctx.rotate(aimAngle);
-  const coneGrad = ctx.createRadialGradient(0, 0, 6, 0, 0, 170);
-  coneGrad.addColorStop(0, 'rgba(245, 158, 11, 0.28)');
-  coneGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
-  ctx.fillStyle = coneGrad;
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.arc(0, 0, 170, -0.38, 0.38);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-
-  ctx.fillStyle = '#f59e0b';
-  ctx.beginPath();
-  ctx.arc(state.probeX, state.probeY, 8, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.strokeStyle = '#fde68a';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(state.probeX, state.probeY);
-  ctx.lineTo(
-    state.probeX + Math.cos(aimAngle) * 16,
-    state.probeY + Math.sin(aimAngle) * 16
-  );
-  ctx.stroke();
 
   if (inputSnapshot.mouse.inside) {
     const mx = Math.round(inputSnapshot.mouse.x);
@@ -603,38 +621,120 @@ function renderShellTelemetry(ctx, state, renderMeta, inputSnapshot) {
     ctx.stroke();
   }
 
-  ctx.fillStyle = 'rgba(10, 14, 21, 0.86)';
-  ctx.fillRect(16, 16, 336, 118);
-  ctx.strokeStyle = state.paused ? '#f59e0b' : '#263244';
+  // Top tactical HUD strip
+  ctx.fillStyle = 'rgba(10, 14, 21, 0.88)';
+  ctx.fillRect(16, 16, LOGICAL_WIDTH - 32, 64);
+  ctx.strokeStyle = hud.mode === GAME_STATES.STAGE_SHIFT_WARNING ? '#ef4444' : '#263244';
   ctx.lineWidth = 1;
-  ctx.strokeRect(16.5, 16.5, 335, 117);
+  ctx.strokeRect(16.5, 16.5, LOGICAL_WIDTH - 33, 63);
 
   ctx.font = '12px "Cascadia Mono", Consolas, monospace';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#f59e0b';
-  ctx.fillText('MINE RESCUE // LOOP & INPUT ONLINE', 28, 26);
+  ctx.fillText(
+    `STATE: ${hud.mode}${hud.paused ? ' [PAUSED]' : ''}  |  LVL ${String(hud.currentLevelIndex).padStart(2, '0')}/${hud.totalLevels} (${hud.sectorCode})`,
+    28,
+    26
+  );
 
-  ctx.fillStyle = '#9fb0c7';
+  ctx.fillStyle = '#cbd5e1';
   ctx.fillText(
-    `SIM TICK: ${String(renderMeta.tickCount).padStart(5, '0')}  DT: ${(renderMeta.fixedDt * 1000).toFixed(2)}ms  DPR: ${state.dpr.toFixed(2)}x`,
+    `O2: ${formatClock(hud.remainingTime)}  |  INTEGRITY: ${Math.round(hud.structuralIntegrity)}%  |  RESCUED: ${hud.rescuedCount}/${hud.totalWorkers}  |  SCORE: ${hud.score}`,
     28,
-    48
+    46
   );
-  ctx.fillText(
-    `MOVE: (${inputSnapshot.move.x.toFixed(2)}, ${inputSnapshot.move.y.toFixed(2)})  STATE: ${state.paused ? 'PAUSED' : 'ACTIVE'}`,
-    28,
-    68
-  );
-  ctx.fillText(
-    `AIM: (${Math.round(inputSnapshot.mouse.x)}, ${Math.round(inputSnapshot.mouse.y)})  RESETS: ${state.restartCount}`,
-    28,
-    88
-  );
-  ctx.fillStyle = '#6b7c93';
-  ctx.fillText('[WASD/ARROWS] MOVE  [SPACE] SONAR  [E] EXTRACT  [P] PAUSE  [R] RESET', 28, 110);
 
-  if (state.paused) {
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#64748b';
+  ctx.fillText(
+    `TICK ${String(renderMeta.tickCount).padStart(5, '0')} · ${actor.dpr.toFixed(1)}x`,
+    LOGICAL_WIDTH - 28,
+    26
+  );
+  ctx.textAlign = 'left';
+
+  if (hud.mode === GAME_STATES.TITLE) {
+    ctx.fillStyle = 'rgba(4, 6, 10, 0.72)';
+    ctx.fillRect(0, 96, LOGICAL_WIDTH, LOGICAL_HEIGHT - 96);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f59e0b';
+    ctx.font = 'bold 34px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText('MINE RESCUE', LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 - 52);
+    ctx.font = '14px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('ADVENTURE G0144 CORE  ·  12 SUBTERRANEAN SECTORS', LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 - 8);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText('PRESS [ENTER], [SPACE], OR CLICK TO INITIATE BRIEFING', LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 + 32);
+    ctx.textAlign = 'left';
+  } else if (hud.mode === GAME_STATES.LEVEL_BRIEFING) {
+    ctx.fillStyle = 'rgba(4, 6, 10, 0.74)';
+    ctx.fillRect(0, 96, LOGICAL_WIDTH, LOGICAL_HEIGHT - 96);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 24px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText(`SECTOR ${hud.sectorCode}: ${hud.levelName.toUpperCase()}`, LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 - 46);
+    ctx.font = '14px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText(
+      `WORKERS TRAPPED: ${hud.totalWorkers}   ·   OXYGEN LIMIT: ${Math.round(hud.maxTime)}s   ·   DIFFICULTY: ${hud.difficultyLabel}`,
+      LOGICAL_WIDTH * 0.5,
+      LOGICAL_HEIGHT * 0.5 - 6
+    );
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillText('PRESS [ENTER], [SPACE], OR CLICK TO DEPLOY', LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 + 32);
+    ctx.textAlign = 'left';
+  } else if (hud.mode === GAME_STATES.STAGE_SHIFT_WARNING) {
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.16)';
+    ctx.fillRect(0, 88, LOGICAL_WIDTH, 32);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fca5a5';
+    ctx.font = 'bold 13px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText(
+      `WARNING: ${hud.stageShift.description} (${hud.stageShift.countdown.toFixed(1)}s)`,
+      LOGICAL_WIDTH * 0.5,
+      97
+    );
+    ctx.textAlign = 'left';
+  } else if (hud.mode === GAME_STATES.LEVEL_COMPLETE) {
+    ctx.fillStyle = 'rgba(4, 6, 10, 0.76)';
+    ctx.fillRect(0, 96, LOGICAL_WIDTH, LOGICAL_HEIGHT - 96);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#34d399';
+    ctx.font = 'bold 26px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText(`SECTOR ${hud.currentLevelIndex} CLEARED`, LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 - 38);
+    ctx.font = '14px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(`TOTAL SCORE: ${hud.score}  |  PRESS [ENTER] OR CLICK TO CONTINUE`, LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 + 12);
+    ctx.textAlign = 'left';
+  } else if (hud.mode === GAME_STATES.GAME_OVER) {
+    ctx.fillStyle = 'rgba(18, 4, 6, 0.80)';
+    ctx.fillRect(0, 96, LOGICAL_WIDTH, LOGICAL_HEIGHT - 96);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ef4444';
+    ctx.font = 'bold 28px "Cascadia Mono", Consolas, monospace';
+    const causeLabel = hud.failureReason === FAILURE_REASONS.SUFFOCATED ? 'SUFFOCATED' : 'COLLAPSED';
+    ctx.fillText(`MISSION FAILED // ${causeLabel}`, LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 - 40);
+    ctx.font = '14px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = '#fca5a5';
+    ctx.fillText(hud.failureDetail, LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText('PRESS [R] TO RETRY SECTOR  |  [ENTER] FOR BRIEFING', LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 + 34);
+    ctx.textAlign = 'left';
+  } else if (hud.mode === GAME_STATES.VICTORY) {
+    ctx.fillStyle = 'rgba(4, 14, 10, 0.80)';
+    ctx.fillRect(0, 96, LOGICAL_WIDTH, LOGICAL_HEIGHT - 96);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#34d399';
+    ctx.font = 'bold 28px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText('ALL 12 SECTORS EVACUATED', LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 - 38);
+    ctx.font = '14px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(`FINAL SCORE: ${hud.score}  |  PRESS [ENTER] FOR TITLE`, LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5 + 12);
+    ctx.textAlign = 'left';
+  }
+
+  if (hud.paused) {
     ctx.fillStyle = 'rgba(4, 6, 10, 0.65)';
     ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
     ctx.fillStyle = '#f59e0b';
@@ -652,6 +752,7 @@ export function createGameRuntime({
   canvas,
   windowObj = typeof window !== 'undefined' ? window : null,
   documentObj = typeof document !== 'undefined' ? document : null,
+  initialMode = GAME_STATES.TITLE,
 } = {}) {
   if (!canvas) {
     throw new Error('Mine Rescue runtime requires a valid <canvas> element.');
@@ -665,9 +766,10 @@ export function createGameRuntime({
   const input = new InputController();
   input.attach(windowObj, canvas, documentObj);
 
-  const runtimeState = {
+  const fsm = new GameStateMachine({ initialMode });
+
+  const actorState = {
     dpr: 1,
-    paused: false,
     restartCount: 0,
     activeSimTicks: 0,
     probeX: LOGICAL_WIDTH * 0.5,
@@ -679,69 +781,129 @@ export function createGameRuntime({
 
   const applyCanvasScale = () => {
     const metrics = configureHiDpiCanvas(canvas, ctx, windowObj);
-    runtimeState.dpr = metrics.dpr;
+    actorState.dpr = metrics.dpr;
   };
 
   applyCanvasScale();
 
-  const resetSimulationState = () => {
-    runtimeState.paused = false;
-    runtimeState.probeX = LOGICAL_WIDTH * 0.5;
-    runtimeState.probeY = LOGICAL_HEIGHT * 0.5;
-    runtimeState.facingAngle = 0;
-    runtimeState.sonarPulse = 0;
-    runtimeState.extractFlash = 0;
-    runtimeState.restartCount += 1;
+  const resetActorPose = () => {
+    actorState.probeX = LOGICAL_WIDTH * 0.5;
+    actorState.probeY = LOGICAL_HEIGHT * 0.5;
+    actorState.facingAngle = 0;
+    actorState.sonarPulse = 0;
+    actorState.extractFlash = 0;
   };
 
   const handleFixedUpdate = (dt) => {
     const tickInput = input.consumeTickInput();
+    const advanceTriggered = tickInput.confirmPressed || tickInput.mouse.leftPressed;
 
+    if (fsm.mode === GAME_STATES.TITLE) {
+      if (advanceTriggered || tickInput.sonarPressed) {
+        fsm.startNewGame(1);
+      }
+      fsm.tick(dt);
+      return;
+    }
+
+    if (fsm.mode === GAME_STATES.LEVEL_BRIEFING) {
+      if (advanceTriggered || tickInput.sonarPressed) {
+        resetActorPose();
+        fsm.startPlay();
+      }
+      fsm.tick(dt);
+      return;
+    }
+
+    if (fsm.mode === GAME_STATES.LEVEL_COMPLETE) {
+      if (advanceTriggered || tickInput.sonarPressed) {
+        resetActorPose();
+        fsm.advanceToNextLevel();
+      }
+      fsm.tick(dt);
+      return;
+    }
+
+    if (fsm.mode === GAME_STATES.GAME_OVER) {
+      if (tickInput.restartPressed) {
+        resetActorPose();
+        actorState.restartCount += 1;
+        fsm.retryLevel(null, { skipBriefing: true });
+      } else if (advanceTriggered) {
+        resetActorPose();
+        actorState.restartCount += 1;
+        fsm.retryLevel(null, { skipBriefing: false });
+      }
+      fsm.tick(dt);
+      return;
+    }
+
+    if (fsm.mode === GAME_STATES.VICTORY) {
+      if (advanceTriggered || tickInput.sonarPressed) {
+        resetActorPose();
+        fsm.returnToTitle();
+      }
+      fsm.tick(dt);
+      return;
+    }
+
+    // Active gameplay states (PLAYING, STAGE_SHIFT_WARNING)
     if (tickInput.restartPressed) {
-      resetSimulationState();
+      resetActorPose();
+      actorState.restartCount += 1;
+      fsm.retryLevel(null, { skipBriefing: true });
       return;
     }
 
     if (tickInput.pausePressed) {
-      runtimeState.paused = !runtimeState.paused;
+      fsm.togglePause();
     }
 
-    if (runtimeState.paused) {
+    if (fsm.paused) {
       return;
     }
 
-    runtimeState.activeSimTicks += 1;
+    const stepResult = fsm.tick(dt);
+    if (stepResult.expired) {
+      return;
+    }
+
+    if (stepResult.shiftReady) {
+      fsm.resolveStageShift();
+    }
+
+    actorState.activeSimTicks += 1;
 
     const moveSpeed = 190;
     if (tickInput.move.moving) {
-      runtimeState.probeX = clamp(
-        runtimeState.probeX + tickInput.move.x * moveSpeed * dt,
+      actorState.probeX = clamp(
+        actorState.probeX + tickInput.move.x * moveSpeed * dt,
         24,
         LOGICAL_WIDTH - 24
       );
-      runtimeState.probeY = clamp(
-        runtimeState.probeY + tickInput.move.y * moveSpeed * dt,
+      actorState.probeY = clamp(
+        actorState.probeY + tickInput.move.y * moveSpeed * dt,
         24,
         LOGICAL_HEIGHT - 24
       );
-      runtimeState.facingAngle = Math.atan2(tickInput.move.y, tickInput.move.x);
+      actorState.facingAngle = Math.atan2(tickInput.move.y, tickInput.move.x);
     }
 
-    if (tickInput.sonarPressed) {
-      runtimeState.sonarPulse = 1;
-    } else if (runtimeState.sonarPulse > 0) {
-      runtimeState.sonarPulse = Math.max(0, runtimeState.sonarPulse - dt * 1.6);
+    if (tickInput.sonarPressed && fsm.triggerSonar()) {
+      actorState.sonarPulse = 1;
+    } else if (actorState.sonarPulse > 0) {
+      actorState.sonarPulse = Math.max(0, actorState.sonarPulse - dt * 1.6);
     }
 
     if (tickInput.extractPressed) {
-      runtimeState.extractFlash = 1;
-    } else if (runtimeState.extractFlash > 0) {
-      runtimeState.extractFlash = Math.max(0, runtimeState.extractFlash - dt * 2.5);
+      actorState.extractFlash = 1;
+    } else if (actorState.extractFlash > 0) {
+      actorState.extractFlash = Math.max(0, actorState.extractFlash - dt * 2.5);
     }
   };
 
   const handleRender = (renderMeta) => {
-    renderShellTelemetry(ctx, runtimeState, renderMeta, input.peekState());
+    renderShellTelemetry(ctx, actorState, fsm.getHudState(), renderMeta, input.peekState());
   };
 
   const loop = new FixedTimestepLoop({
@@ -781,7 +943,16 @@ export function createGameRuntime({
   return {
     loop,
     input,
-    getState: () => ({ ...runtimeState }),
+    fsm,
+    getState: () => {
+      const hud = fsm.getHudState();
+      return {
+        ...actorState,
+        mode: hud.mode,
+        paused: hud.paused,
+        hud,
+      };
+    },
     destroy: () => {
       loop.stop();
       input.detach();
