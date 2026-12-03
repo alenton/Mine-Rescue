@@ -13,9 +13,15 @@ import { computeHeadlampVisibility } from '../engine/collision.js';
 const LOGICAL_WIDTH = GRID_PIXEL_WIDTH;
 const LOGICAL_HEIGHT = GRID_PIXEL_HEIGHT;
 const WALL_FACE_ILLUMINATION_PAD = 10;
+const AMBIENT_MOTE_COUNT = 28;
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
+}
+
+function hash2D(col, row) {
+  const n = Math.sin(col * 127.1 + row * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
 }
 
 function formatClock(seconds) {
@@ -36,10 +42,28 @@ function createDefaultOffscreenCanvas(width, height) {
   return null;
 }
 
+function createAmbientMotes() {
+  const motes = [];
+  for (let i = 0; i < AMBIENT_MOTE_COUNT; i++) {
+    const h1 = hash2D(i + 1, 13);
+    const h2 = hash2D(i + 7, 29);
+    const h3 = hash2D(i + 19, 43);
+    motes.push({
+      baseX: h1 * LOGICAL_WIDTH,
+      baseY: h2 * LOGICAL_HEIGHT,
+      speedX: (h3 - 0.5) * 10,
+      speedY: 4 + h1 * 8,
+      phase: h2 * Math.PI * 2,
+      size: 1.1 + h3 * 1.4,
+    });
+  }
+  return motes;
+}
+
 /**
- * 2D Canvas layered renderer implementing offscreen darkness masking,
- * raycast directional headlamp cone, fog-of-war memory, warm amber extraction lanterns,
- * worker distress pulses, sonar overlays, and tactical HUD.
+ * 2D Canvas layered renderer implementing procedural subterranean tile art,
+ * articulated rescuer & waving miner sprites, animated hydraulic bulkheads,
+ * dust motes, offscreen headlamp darkness masking, and tactical HUD.
  */
 export class GameRenderer {
   constructor({ createOffscreenCanvas = createDefaultOffscreenCanvas } = {}) {
@@ -52,6 +76,7 @@ export class GameRenderer {
         : null;
 
     this.exploredTiles = new Float32Array(GRID_COLS * GRID_ROWS);
+    this._ambientMotes = createAmbientMotes();
     this._lastVisibility = null;
   }
 
@@ -94,6 +119,7 @@ export class GameRenderer {
   }
 
   _renderFloorAndWalls(ctx, tileMap, simTime) {
+    // Base excavated shaft floor
     ctx.fillStyle = '#0b1018';
     ctx.fillRect(0, 0, this.width, this.height);
 
@@ -117,141 +143,539 @@ export class GameRenderer {
       return;
     }
 
+    // Batched floor grit & bedrock strata paths for crisp multi-layered geology
+    const wallCells = [];
     for (const cell of tileMap.cells) {
       const tx = cell.col * TILE_SIZE;
       const ty = cell.row * TILE_SIZE;
+      const h = hash2D(cell.col, cell.row);
 
       if (cell.type === TILE_TYPES.EMPTY) {
         if ((cell.col + cell.row) % 2 === 0) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.014)';
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.015)';
           ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+        }
+        // Subtle floor gravel flecks and worn rail tie marks
+        if (h > 0.45) {
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.07)';
+          ctx.fillRect(tx + Math.floor(h * 18) + 4, ty + Math.floor(((h * 17) % 1) * 18) + 4, 2, 2);
+          ctx.fillRect(tx + Math.floor(((h * 31) % 1) * 20) + 6, ty + Math.floor(((h * 11) % 1) * 18) + 8, 2, 1);
+        }
+        if (tileMap.isSolid(cell.col, cell.row - 1)) {
+          // South wall overhang ambient occlusion shadow onto floor
+          ctx.fillStyle = 'rgba(2, 4, 8, 0.45)';
+          ctx.fillRect(tx, ty, TILE_SIZE, 5);
         }
       } else if (cell.type === TILE_TYPES.WALL) {
+        wallCells.push(cell);
         if (cell.rubble) {
-          ctx.fillStyle = '#2b221c';
-          ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-          ctx.fillStyle = '#47362b';
-          ctx.fillRect(tx + 3, ty + 4, 11, 10);
-          ctx.fillRect(tx + 17, ty + 14, 11, 12);
-          ctx.fillStyle = '#1f1813';
-          ctx.fillRect(tx + 15, ty + 3, 12, 9);
-          ctx.strokeStyle = '#5c4637';
-          ctx.strokeRect(tx + 0.5, ty + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
+          this._drawCollapsedRubbleTile(ctx, tx, ty, h);
         } else {
-          ctx.fillStyle = '#161e2b';
-          ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-          ctx.fillStyle = '#1d2738';
-          ctx.fillRect(tx + 2, ty + 2, TILE_SIZE - 4, 5);
-          ctx.strokeStyle = '#0c1119';
-          ctx.strokeRect(tx + 0.5, ty + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
+          this._drawBedrockStrataTile(ctx, tx, ty, cell, tileMap, h);
         }
       } else if (cell.type === TILE_TYPES.UNSTABLE) {
-        ctx.fillStyle = '#171412';
-        ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.18)';
-        ctx.strokeRect(tx + 1.5, ty + 1.5, TILE_SIZE - 3, TILE_SIZE - 3);
-
-        // Draw hairline ceiling fractures when stress >= 0.5 or fractured
-        if (cell.fractured || cell.stress >= 0.35) {
-          const intensity = clamp((cell.stress - 0.3) / 0.7, 0.15, 1);
-          ctx.strokeStyle =
-            cell.stress >= 0.75
-              ? `rgba(239, 68, 68, ${(0.45 + intensity * 0.5).toFixed(3)})`
-              : `rgba(245, 158, 11, ${(0.35 + intensity * 0.45).toFixed(3)})`;
-          ctx.lineWidth = cell.stress >= 0.75 ? 1.8 : 1.2;
-          const seed = cell.fractureSeed || 0.37;
-          ctx.beginPath();
-          ctx.moveTo(tx + 4, ty + 6 + seed * 8);
-          ctx.lineTo(tx + 16, ty + 14);
-          ctx.lineTo(tx + 27, ty + 9 + seed * 12);
-          if (cell.stress >= 0.5) {
-            ctx.moveTo(tx + 16, ty + 14);
-            ctx.lineTo(tx + 11 + seed * 10, ty + 27);
-          }
-          ctx.stroke();
-          ctx.lineWidth = 1;
-        }
+        this._drawUnstableTunnelTile(ctx, tx, ty, cell, h);
       } else if (cell.type === TILE_TYPES.WEAK_WALL) {
-        if (cell.collapsed) {
-          ctx.fillStyle = '#171514';
-          ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-          ctx.fillStyle = '#332924';
-          ctx.fillRect(tx + 4, ty + 20, 7, 6);
-          ctx.fillRect(tx + 20, ty + 6, 6, 7);
-        } else {
-          ctx.fillStyle = '#241e1d';
-          ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-          ctx.strokeStyle = '#78350f';
-          ctx.strokeRect(tx + 0.5, ty + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
-          ctx.strokeStyle = cell.stress >= 0.5 ? '#ef4444' : '#d97706';
-          ctx.beginPath();
-          ctx.moveTo(tx + 5, ty + 4);
-          ctx.lineTo(tx + 15, ty + 15);
-          ctx.lineTo(tx + 12, ty + 28);
-          ctx.moveTo(tx + 15, ty + 15);
-          ctx.lineTo(tx + 27, ty + 20);
-          ctx.stroke();
-        }
+        this._drawWeakWallTile(ctx, tx, ty, cell, h);
       } else if (cell.type === TILE_TYPES.EXTRACTION) {
-        ctx.fillStyle = '#14201b';
-        ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-        // Reinforced hazard-striped platform & safety grate
-        ctx.strokeStyle = '#f59e0b';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(tx + 2, ty + 2, TILE_SIZE - 4, TILE_SIZE - 4);
-        ctx.lineWidth = 1;
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(tx + 6, ty + 6, TILE_SIZE - 12, TILE_SIZE - 12);
-        const pulse = 0.65 + 0.35 * Math.sin(simTime * 3.2);
-        ctx.fillStyle = `rgba(245, 158, 11, ${pulse.toFixed(3)})`;
-        ctx.fillRect(tx + 3, ty + 3, 4, 4);
-        ctx.fillRect(tx + TILE_SIZE - 7, ty + 3, 4, 4);
-        ctx.fillRect(tx + 3, ty + TILE_SIZE - 7, 4, 4);
-        ctx.fillRect(tx + TILE_SIZE - 7, ty + TILE_SIZE - 7, 4, 4);
+        this._drawExtractionTile(ctx, tx, ty, simTime);
       } else if (cell.type === TILE_TYPES.GATE) {
-        // Recessed track floor
-        ctx.fillStyle = '#0e1520';
-        ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-        const closedRatio = clamp(1 - (cell.gateProgress || 0), 0, 1);
-        if (closedRatio > 0.05) {
-          const bladeH = Math.round(TILE_SIZE * closedRatio);
-          ctx.fillStyle = '#334155';
-          ctx.fillRect(tx + 1, ty, TILE_SIZE - 2, bladeH);
-          ctx.strokeStyle = cell.telegraphIntensity > 0 ? '#f59e0b' : '#64748b';
-          ctx.strokeRect(tx + 1.5, ty + 0.5, TILE_SIZE - 3, Math.max(2, bladeH - 1));
-        } else {
-          ctx.strokeStyle = 'rgba(52, 211, 153, 0.35)';
-          ctx.strokeRect(tx + 2.5, ty + 2.5, TILE_SIZE - 5, TILE_SIZE - 5);
-        }
+        this._drawHydraulicBulkheadTile(ctx, tx, ty, cell, simTime);
       } else if (cell.type === TILE_TYPES.PILLAR) {
-        if (cell.destroyed) {
-          ctx.fillStyle = '#1a1510';
-          ctx.fillRect(tx + 7, ty + 10, 16, 4);
-          ctx.fillRect(tx + 10, ty + 18, 12, 4);
-        } else {
-          ctx.fillStyle = cell.braced ? '#1e3a2f' : '#3f2c1d';
-          ctx.fillRect(tx + 5, ty + 5, TILE_SIZE - 10, TILE_SIZE - 10);
-          ctx.strokeStyle = cell.braced ? '#34d399' : '#b45309';
-          ctx.lineWidth = cell.braced ? 2 : 1.5;
-          ctx.strokeRect(tx + 5.5, ty + 5.5, TILE_SIZE - 11, TILE_SIZE - 11);
-          ctx.lineWidth = 1;
-        }
+        this._drawSupportPillarTile(ctx, tx, ty, cell);
       }
 
-      // Tectonic shift / bulkhead telegraph overlay under darkness
+      // Tectonic shift warning telegraphs
       if (cell.shiftTarget) {
         const pulse = 0.45 + 0.55 * Math.abs(Math.sin(simTime * 10));
         ctx.fillStyle =
           cell.shiftTarget === 'closing'
-            ? `rgba(239, 68, 68, ${(0.22 * pulse).toFixed(3)})`
-            : `rgba(56, 189, 248, ${(0.2 * pulse).toFixed(3)})`;
+            ? `rgba(239, 68, 68, ${(0.24 * pulse).toFixed(3)})`
+            : `rgba(56, 189, 248, ${(0.22 * pulse).toFixed(3)})`;
         ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+        ctx.strokeStyle =
+          cell.shiftTarget === 'closing'
+            ? `rgba(248, 113, 113, ${(0.65 * pulse).toFixed(3)})`
+            : `rgba(125, 211, 252, ${(0.65 * pulse).toFixed(3)})`;
+        ctx.strokeRect(tx + 1.5, ty + 1.5, TILE_SIZE - 3, TILE_SIZE - 3);
+      }
+    }
+
+    // Add batched mineral glints across bedrock strata
+    if (wallCells.length > 0) {
+      ctx.fillStyle = 'rgba(217, 119, 6, 0.22)';
+      for (const wc of wallCells) {
+        if (wc.rubble) continue;
+        const h = hash2D(wc.col * 3, wc.row * 5);
+        if (h > 0.78) {
+          const tx = wc.col * TILE_SIZE;
+          const ty = wc.row * TILE_SIZE;
+          ctx.fillRect(tx + Math.floor(h * 20) + 5, ty + Math.floor(((h * 13) % 1) * 18) + 6, 2, 2);
+        }
       }
     }
   }
 
-  _renderEntities(ctx, { player, workers, hazards, oxygen, alpha, simTime }) {
-    // 1. Emergency Oxygen/Stabilizer Canisters
+  _drawBedrockStrataTile(ctx, tx, ty, cell, tileMap, h) {
+    // Deep slate base
+    ctx.fillStyle = '#141c28';
+    ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+
+    // Sedimentary geological strata bands (tilted/stepped per tile hash)
+    const offsetA = Math.floor(h * 6);
+    const offsetB = Math.floor(((h * 7) % 1) * 6);
+    ctx.fillStyle = '#1b2636';
+    ctx.fillRect(tx, ty + 4 + offsetA, TILE_SIZE, 6);
+    ctx.fillStyle = '#0f151f';
+    ctx.fillRect(tx, ty + 15 + offsetB, TILE_SIZE, 5);
+    ctx.fillStyle = '#223044';
+    ctx.fillRect(tx + 2, ty + 23, TILE_SIZE - 4, 4);
+
+    // Subtle diagonal quartz/cleavage fracture line
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    ctx.beginPath();
+    ctx.moveTo(tx + 3 + offsetA, ty + 3);
+    ctx.lineTo(tx + 14 + offsetB, ty + 15);
+    ctx.lineTo(tx + 24, ty + 28 - offsetA);
+    ctx.stroke();
+
+    // Exposed shaft-facing rim bevels for crisp architectural readability
+    const topExposed = !tileMap.isSolid(cell.col, cell.row - 1);
+    const bottomExposed = !tileMap.isSolid(cell.col, cell.row + 1);
+    const leftExposed = !tileMap.isSolid(cell.col - 1, cell.row);
+    const rightExposed = !tileMap.isSolid(cell.col + 1, cell.row);
+
+    if (topExposed) {
+      ctx.fillStyle = '#2d3e56';
+      ctx.fillRect(tx, ty, TILE_SIZE, 3);
+    }
+    if (bottomExposed) {
+      ctx.fillStyle = '#080b10';
+      ctx.fillRect(tx, ty + TILE_SIZE - 3, TILE_SIZE, 3);
+    }
+    if (leftExposed) {
+      ctx.fillStyle = '#243247';
+      ctx.fillRect(tx, ty, 2, TILE_SIZE);
+    }
+    if (rightExposed) {
+      ctx.fillStyle = '#0a0f17';
+      ctx.fillRect(tx + TILE_SIZE - 2, ty, 2, TILE_SIZE);
+    }
+  }
+
+  _drawCollapsedRubbleTile(ctx, tx, ty, h) {
+    ctx.fillStyle = '#1c1511';
+    ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+
+    // Jagged fallen boulder pile
+    ctx.fillStyle = '#3d2f25';
+    ctx.fillRect(tx + 2, ty + 4, 13, 12);
+    ctx.fillRect(tx + 16, ty + 14, 13, 14);
+    ctx.fillStyle = '#4e3c2f';
+    ctx.fillRect(tx + 14, ty + 3, 14, 10);
+    ctx.fillRect(tx + 4, ty + 17, 11, 11);
+
+    ctx.strokeStyle = '#6b5240';
+    ctx.strokeRect(tx + 2.5, ty + 4.5, 12, 11);
+    ctx.strokeRect(tx + 16.5, ty + 14.5, 12, 13);
+
+    if (h > 0.4) {
+      ctx.fillStyle = '#271e18';
+      ctx.fillRect(tx + 10, ty + 11, 9, 8);
+    }
+  }
+
+  _drawUnstableTunnelTile(ctx, tx, ty, cell, h) {
+    ctx.fillStyle = '#161311';
+    ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+
+    // Timber cross-beams framing weak ceiling overhead
+    ctx.fillStyle = '#38271a';
+    ctx.fillRect(tx + 1, ty + 1, TILE_SIZE - 2, 4);
+    ctx.fillRect(tx + 1, ty + TILE_SIZE - 5, TILE_SIZE - 2, 4);
+    ctx.fillStyle = '#4c3523';
+    ctx.fillRect(tx + 3, ty + 2, 4, 2);
+    ctx.fillRect(tx + TILE_SIZE - 7, ty + 2, 4, 2);
+
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.16)';
+    ctx.strokeRect(tx + 1.5, ty + 1.5, TILE_SIZE - 3, TILE_SIZE - 3);
+
+    // Hairline fractures intensify from 0.5 -> 0.99
+    if (cell.fractured || cell.stress >= 0.3) {
+      const intensity = clamp((cell.stress - 0.3) / 0.7, 0.18, 1);
+      ctx.strokeStyle =
+        cell.stress >= 0.72
+          ? `rgba(239, 68, 68, ${(0.5 + intensity * 0.5).toFixed(3)})`
+          : `rgba(245, 158, 11, ${(0.38 + intensity * 0.48).toFixed(3)})`;
+      ctx.lineWidth = cell.stress >= 0.72 ? 1.8 : 1.2;
+      const seed = cell.fractureSeed || h;
+      ctx.beginPath();
+      ctx.moveTo(tx + 4, ty + 7 + seed * 7);
+      ctx.lineTo(tx + 15, ty + 15);
+      ctx.lineTo(tx + 27, ty + 10 + seed * 10);
+      if (cell.stress >= 0.5) {
+        ctx.moveTo(tx + 15, ty + 15);
+        ctx.lineTo(tx + 10 + seed * 12, ty + 26);
+      }
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+  }
+
+  _drawWeakWallTile(ctx, tx, ty, cell, h) {
+    if (cell.collapsed) {
+      ctx.fillStyle = '#151312';
+      ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+      ctx.fillStyle = '#342a24';
+      ctx.fillRect(tx + 4, ty + 21, 7, 6);
+      ctx.fillRect(tx + 21, ty + 5, 6, 7);
+      ctx.fillRect(tx + 13, ty + 14, 5, 5);
+      return;
+    }
+
+    ctx.fillStyle = '#241d1b';
+    ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+    ctx.fillStyle = '#332824';
+    ctx.fillRect(tx + 2, ty + 4, TILE_SIZE - 4, 7);
+    ctx.fillRect(tx + 3, ty + 18, TILE_SIZE - 6, 8);
+    ctx.strokeStyle = '#78350f';
+    ctx.strokeRect(tx + 0.5, ty + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
+
+    ctx.strokeStyle = cell.stress >= 0.5 ? '#ef4444' : '#d97706';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(tx + 5 + h * 4, ty + 3);
+    ctx.lineTo(tx + 16, ty + 16);
+    ctx.lineTo(tx + 11, ty + 29);
+    ctx.moveTo(tx + 16, ty + 16);
+    ctx.lineTo(tx + 27, ty + 21);
+    ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+
+  _drawExtractionTile(ctx, tx, ty, simTime) {
+    ctx.fillStyle = '#131d19';
+    ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+
+    // Industrial steel safety cage deck & hazard diagonal ticks
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(tx + 4, ty + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+
+    // Perforated steel grate bars
+    ctx.strokeStyle = '#334155';
+    ctx.beginPath();
+    for (let x = 8; x <= 24; x += 4) {
+      ctx.moveTo(tx + x + 0.5, ty + 6);
+      ctx.lineTo(tx + x + 0.5, ty + TILE_SIZE - 6);
+    }
+    ctx.stroke();
+
+    // Amber safety frame & corner hydraulic guide beacons
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(tx + 2, ty + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+    ctx.lineWidth = 1;
+
+    const pulse = 0.65 + 0.35 * Math.sin(simTime * 3.2);
+    ctx.fillStyle = `rgba(251, 191, 36, ${pulse.toFixed(3)})`;
+    ctx.fillRect(tx + 3, ty + 3, 4, 4);
+    ctx.fillRect(tx + TILE_SIZE - 7, ty + 3, 4, 4);
+    ctx.fillRect(tx + 3, ty + TILE_SIZE - 7, 4, 4);
+    ctx.fillRect(tx + TILE_SIZE - 7, ty + TILE_SIZE - 7, 4, 4);
+  }
+
+  _drawHydraulicBulkheadTile(ctx, tx, ty, cell, simTime) {
+    // Track sill & industrial threshold stripes
+    ctx.fillStyle = '#0d131c';
+    ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(tx + 1, ty + 13, TILE_SIZE - 2, 6);
+
+    const closedRatio = clamp(1 - (cell.gateProgress || 0), 0, 1);
+    const leafWidth = Math.round((TILE_SIZE * 0.5 - 1) * closedRatio);
+
+    // Left & right bi-parting hydraulic steel blast leaves
+    if (leafWidth > 1) {
+      // Left leaf
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(tx + 1, ty + 2, leafWidth, TILE_SIZE - 4);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(tx + 2, ty + 4, Math.max(1, leafWidth - 3), 5);
+      ctx.fillRect(tx + 2, ty + TILE_SIZE - 9, Math.max(1, leafWidth - 3), 5);
+
+      // Right leaf
+      const rightX = tx + TILE_SIZE - 1 - leafWidth;
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(rightX, ty + 2, leafWidth, TILE_SIZE - 4);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(rightX + 1, ty + 4, Math.max(1, leafWidth - 3), 5);
+      ctx.fillRect(rightX + 1, ty + TILE_SIZE - 9, Math.max(1, leafWidth - 3), 5);
+
+      // Steel outline & interlocking piston seam
+      ctx.strokeStyle = cell.telegraphIntensity > 0 ? '#f59e0b' : '#64748b';
+      ctx.strokeRect(tx + 1.5, ty + 2.5, Math.max(1, leafWidth - 1), TILE_SIZE - 5);
+      ctx.strokeRect(rightX + 0.5, ty + 2.5, Math.max(1, leafWidth - 1), TILE_SIZE - 5);
+    }
+
+    // Steel side jambs with hydraulic status LED
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(tx, ty, 3, TILE_SIZE);
+    ctx.fillRect(tx + TILE_SIZE - 3, ty, 3, TILE_SIZE);
+
+    let ledColor = '#ef4444';
+    if (cell.telegraphIntensity > 0) {
+      ledColor = Math.sin(simTime * 18) > 0 ? '#f59e0b' : '#78350f';
+    } else if (cell.gateOpen) {
+      ledColor = '#10b981';
+    }
+    ctx.fillStyle = ledColor;
+    ctx.fillRect(tx + 1, ty + TILE_SIZE * 0.5 - 2, 2, 4);
+    ctx.fillRect(tx + TILE_SIZE - 3, ty + TILE_SIZE * 0.5 - 2, 2, 4);
+  }
+
+  _drawSupportPillarTile(ctx, tx, ty, cell) {
+    if (cell.destroyed) {
+      // Splintered timber planks & twisted steel gusset
+      ctx.fillStyle = '#261b12';
+      ctx.fillRect(tx + 6, ty + 9, 18, 4);
+      ctx.fillRect(tx + 9, ty + 18, 14, 4);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(tx + 14, ty + 13, 6, 5);
+      return;
+    }
+
+    // Contact shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.fillRect(tx + 6, ty + 7, TILE_SIZE - 10, TILE_SIZE - 10);
+
+    if (cell.braced) {
+      // Diagonal steel hydraulic brace struts anchored outward
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(tx + 4, ty + 4);
+      ctx.lineTo(tx + TILE_SIZE - 4, ty + TILE_SIZE - 4);
+      ctx.moveTo(tx + TILE_SIZE - 4, ty + 4);
+      ctx.lineTo(tx + 4, ty + TILE_SIZE - 4);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+
+    // Core heavy oak timber column
+    ctx.fillStyle = '#5c3c22';
+    ctx.fillRect(tx + 6, ty + 6, TILE_SIZE - 12, TILE_SIZE - 12);
+    ctx.fillStyle = '#785130';
+    ctx.fillRect(tx + 8, ty + 8, TILE_SIZE - 16, 4);
+
+    // Steel collar bracket & corner rivets
+    ctx.strokeStyle = cell.braced ? '#34d399' : '#94a3b8';
+    ctx.lineWidth = cell.braced ? 2 : 1.5;
+    ctx.strokeRect(tx + 6.5, ty + 6.5, TILE_SIZE - 13, TILE_SIZE - 13);
+    ctx.lineWidth = 1;
+
+    ctx.fillStyle = cell.braced ? '#34d399' : '#cbd5e1';
+    ctx.fillRect(tx + 8, ty + 8, 2, 2);
+    ctx.fillRect(tx + TILE_SIZE - 10, ty + 8, 2, 2);
+    ctx.fillRect(tx + 8, ty + TILE_SIZE - 10, 2, 2);
+    ctx.fillRect(tx + TILE_SIZE - 10, ty + TILE_SIZE - 10, 2, 2);
+  }
+
+  _drawArticulatedRescuer(ctx, player, pos, hud, simTime) {
+    const angle = player.aimAngle || 0;
+    const isMoving = Boolean(player.moving);
+    const stride = isMoving ? Math.sin(player.stepPhase || 0) : 0;
+
+    // Ground contact shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+    ctx.beginPath();
+    if (typeof ctx.ellipse === 'function') {
+      ctx.ellipse(pos.x, pos.y + 4, player.radius * 0.95, player.radius * 0.58, 0, 0, Math.PI * 2);
+    } else {
+      ctx.arc(pos.x, pos.y + 3, player.radius * 0.85, 0, Math.PI * 2);
+    }
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(pos.x, pos.y);
+    ctx.rotate(angle);
+
+    // Animated boots stepping forward/back
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(-3 + stride * 4, -8, 6, 4);
+    ctx.fillRect(-3 - stride * 4, 4, 6, 4);
+
+    // Rear pressurized twin Oxygen pack
+    const o2Critical = hud && hud.alerts && hud.alerts.criticalOxygen;
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(-10, -6, 5, 12);
+    ctx.fillStyle = o2Critical
+      ? (Math.sin(simTime * 14) > 0 ? '#ef4444' : '#7f1d1d')
+      : '#0ea5e9';
+    ctx.fillRect(-9, -4, 3, 3);
+    ctx.fillRect(-9, 1, 3, 3);
+
+    // Articulated hazard-suit shoulders & arms
+    ctx.fillStyle = '#c2410c';
+    ctx.fillRect(-3 - stride * 1.5, -9, 7, 4);
+    ctx.fillRect(-3 + stride * 1.5, 5, 7, 4);
+
+    // Torso armor vest
+    ctx.fillStyle = '#ea580c';
+    ctx.beginPath();
+    ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Forward handheld sonar/brace emitter
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(5, 2, 5, 3);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(9, 2.5, 2, 2);
+
+    // Amber safety helmet & specular crest
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.arc(0.5, 0, 5.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fef3c7';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#b45309';
+    ctx.fillRect(-2, -1.5, 4, 3);
+
+    // Front headlamp mount & bright LED emitter
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(5, -2.5, 3.5, 5);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(7.5, -2, 2.2, 4);
+
+    ctx.restore();
+  }
+
+  _drawWavingMiner(ctx, worker, pos, player, simTime) {
+    const isTrapped = worker.state === WORKER_STATES.TRAPPED;
+    const isFollowing = worker.state === WORKER_STATES.FOLLOWING;
+    const isStabilized =
+      worker.state === WORKER_STATES.STABILIZED || worker.state === WORKER_STATES.EXTRACTED;
+
+    // Escort safety tether line when following player
+    if (isFollowing && player) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.38)';
+      ctx.lineWidth = 1.4;
+      if (typeof ctx.setLineDash === 'function') {
+        ctx.setLineDash([4, 4]);
+      }
+      ctx.beginPath();
+      ctx.moveTo(pos.x, pos.y);
+      ctx.lineTo(player.x, player.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Distress pulse ring
+    if (worker.beaconPulse > 0) {
+      const ringR = worker.radius + (1 - worker.beaconPulse) * 26;
+      ctx.strokeStyle = worker.panicked
+        ? `rgba(239, 68, 68, ${(worker.beaconPulse * 0.85).toFixed(3)})`
+        : `rgba(245, 158, 11, ${(worker.beaconPulse * 0.65).toFixed(3)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+
+    // Contact shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y + 3, worker.radius * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+
+    let vestColor = '#ea580c';
+    let hatColor = '#facc15';
+    if (isFollowing) {
+      vestColor = '#0284c7';
+      hatColor = '#bae6fd';
+    } else if (isStabilized) {
+      vestColor = '#059669';
+      hatColor = '#6ee7b7';
+    } else if (worker.panicked) {
+      vestColor = '#dc2626';
+    }
+
+    // Waving arms animation for trapped/panicked miners
+    if (isTrapped) {
+      const waveRate = worker.panicked ? 14 : 5.2;
+      const waveA = Math.sin(simTime * waveRate + worker.spawnX * 0.1) * (worker.panicked ? 4.5 : 3.2);
+      const waveB = Math.cos(simTime * waveRate + worker.spawnY * 0.1) * (worker.panicked ? 4.5 : 2.5);
+
+      ctx.strokeStyle = vestColor;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(pos.x - 4, pos.y - 1);
+      ctx.lineTo(pos.x - 10, pos.y - 6 + waveA);
+      ctx.moveTo(pos.x + 4, pos.y - 1);
+      ctx.lineTo(pos.x + 10, pos.y - 6 + waveB);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+
+    // Torso & hard hat
+    ctx.fillStyle = vestColor;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, worker.radius * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = hatColor;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y - 1, worker.radius * 0.56, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Blinking helmet distress LED
+    if (isTrapped) {
+      const ledOn = worker.beaconPulse > 0.45 || (worker.panicked && Math.sin(simTime * 16) > 0);
+      ctx.fillStyle = ledOn ? (worker.panicked ? '#ef4444' : '#fef08a') : '#78350f';
+      ctx.fillRect(pos.x - 1.5, pos.y - 5, 3, 2.5);
+    }
+
+    // Panic indicator badge
+    if (worker.panicked && isTrapped) {
+      ctx.fillStyle = '#fca5a5';
+      ctx.font = 'bold 11px "Cascadia Mono", Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('!', pos.x, pos.y - 20);
+      ctx.textAlign = 'left';
+    }
+
+    // Beacon stabilization progress ring
+    if (isTrapped && worker.stabilizeProgress > 0) {
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(
+        pos.x,
+        pos.y,
+        worker.radius + 5,
+        -Math.PI * 0.5,
+        -Math.PI * 0.5 + Math.PI * 2 * worker.stabilizeProgress
+      );
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+  }
+
+  _renderEntities(ctx, { player, workers, hazards, oxygen, hud, alpha, simTime }) {
+    // 1. Ambient drifting dust motes inside subterranean air
+    for (const am of this._ambientMotes) {
+      const mx = ((am.baseX + am.speedX * simTime) % this.width + this.width) % this.width;
+      const my = ((am.baseY + am.speedY * simTime) % this.height + this.height) % this.height;
+      const shimmer = 0.16 + 0.12 * Math.sin(simTime * 2 + am.phase);
+      ctx.fillStyle = `rgba(226, 232, 240, ${shimmer.toFixed(3)})`;
+      ctx.fillRect(mx, my, am.size, am.size);
+    }
+
+    // 2. Emergency Oxygen/Stabilizer Canisters
     if (oxygen) {
       for (const c of oxygen.getCanisters()) {
         if (c.collected) {
@@ -265,16 +689,18 @@ export class GameRenderer {
           }
           continue;
         }
-        ctx.fillStyle = '#06b6d4';
+        ctx.fillStyle = '#0891b2';
         ctx.fillRect(c.x - 5, c.y - 7, 10, 14);
-        ctx.fillStyle = '#ecfeff';
-        ctx.fillRect(c.x - 3, c.y - 5, 3, 6);
-        ctx.strokeStyle = '#67e8f9';
+        ctx.fillStyle = '#67e8f9';
+        ctx.fillRect(c.x - 3, c.y - 5, 3, 7);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(c.x - 5, c.y - 2, 10, 2);
+        ctx.strokeStyle = '#cffafe';
         ctx.strokeRect(c.x - 5.5, c.y - 7.5, 11, 15);
       }
     }
 
-    // 2. Dust motes & falling cave-in boulders
+    // 3. Dynamic hazard dust motes & falling cave-in boulders
     if (hazards) {
       for (const m of hazards.getDustMotes()) {
         ctx.fillStyle = `rgba(214, 198, 169, ${m.alpha.toFixed(3)})`;
@@ -292,106 +718,26 @@ export class GameRenderer {
         ctx.beginPath();
         ctx.arc(b.x, drawY, b.radius * 0.88, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = b.lethal ? '#fdba74' : '#a8a29e';
+        ctx.fillStyle = b.lethal ? '#fdba74' : '#d6d3d1';
+        ctx.fillRect(b.x - 3, drawY - 4, 4, 3);
+        ctx.strokeStyle = b.lethal ? '#fb923c' : '#a8a29e';
         ctx.stroke();
       }
     }
 
-    // 3. Trapped / Escorted / Stabilized Workers
+    // 4. Trapped / Escorted / Stabilized Miners
     if (workers) {
       for (const w of workers.getWorkers()) {
         if (w.state === WORKER_STATES.LOST) continue;
         const pos = typeof w.getRenderPosition === 'function' ? w.getRenderPosition(alpha) : w;
-
-        // Distress pulse ring
-        if (w.beaconPulse > 0) {
-          const ringR = w.radius + (1 - w.beaconPulse) * 26;
-          ctx.strokeStyle = w.panicked
-            ? `rgba(239, 68, 68, ${(w.beaconPulse * 0.8).toFixed(3)})`
-            : `rgba(245, 158, 11, ${(w.beaconPulse * 0.65).toFixed(3)})`;
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.arc(pos.x, pos.y, ringR, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.lineWidth = 1;
-        }
-
-        // Body & miner hard-hat
-        let vestColor = '#ea580c';
-        let hatColor = '#facc15';
-        if (w.state === WORKER_STATES.FOLLOWING) {
-          vestColor = '#0284c7';
-          hatColor = '#bae6fd';
-        } else if (w.state === WORKER_STATES.STABILIZED || w.state === WORKER_STATES.EXTRACTED) {
-          vestColor = '#059669';
-          hatColor = '#6ee7b7';
-        } else if (w.panicked) {
-          vestColor = '#dc2626';
-        }
-
-        ctx.fillStyle = vestColor;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y, w.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = hatColor;
-        ctx.beginPath();
-        ctx.arc(pos.x, pos.y - 1.5, w.radius * 0.58, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Beacon stabilization progress arc
-        if (w.state === WORKER_STATES.TRAPPED && w.stabilizeProgress > 0) {
-          ctx.strokeStyle = '#34d399';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.arc(
-            pos.x,
-            pos.y,
-            w.radius + 5,
-            -Math.PI * 0.5,
-            -Math.PI * 0.5 + Math.PI * 2 * w.stabilizeProgress
-          );
-          ctx.stroke();
-          ctx.lineWidth = 1;
-        }
+        this._drawWavingMiner(ctx, w, pos, player, simTime);
       }
     }
 
-    // 4. Player Rescuer
+    // 5. Articulated Player Rescuer
     if (player) {
       const pos = typeof player.getRenderPosition === 'function' ? player.getRenderPosition(alpha) : player;
-      const angle = player.aimAngle || 0;
-
-      // Subtle shadow
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-      ctx.beginPath();
-      ctx.ellipse(pos.x, pos.y + 5, player.radius * 0.95, player.radius * 0.55, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Rescuer exo-suit
-      ctx.fillStyle = '#d97706';
-      ctx.beginPath();
-      ctx.arc(pos.x, pos.y, player.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#fef3c7';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.lineWidth = 1;
-
-      // Directional headlamp emitter on helmet
-      const lx = pos.x + Math.cos(angle) * (player.radius * 0.72);
-      const ly = pos.y + Math.sin(angle) * (player.radius * 0.72);
-      ctx.fillStyle = '#fef08a';
-      ctx.beginPath();
-      ctx.arc(lx, ly, 3.2, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Slight motion bob highlight
-      const bob = Math.sin((player.stepPhase || 0) + simTime * 0.01) * 0.8;
-      ctx.fillStyle = '#78350f';
-      ctx.beginPath();
-      ctx.arc(pos.x, pos.y + bob * 0.4, player.radius * 0.45, 0, Math.PI * 2);
-      ctx.fill();
+      this._drawArticulatedRescuer(ctx, player, pos, hud, simTime);
     }
   }
 
@@ -414,14 +760,12 @@ export class GameRenderer {
     lctx.globalCompositeOperation = 'source-over';
     lctx.clearRect(0, 0, this.width, this.height);
 
-    // Ambient subterranean gloom (slightly deepens under critical oxygen pressure)
     const criticalDarkBoost = hud && hud.alerts && hud.alerts.criticalOxygen ? 0.03 : 0;
     lctx.fillStyle = `rgba(3, 5, 10, ${(0.93 + criticalDarkBoost).toFixed(3)})`;
     lctx.fillRect(0, 0, this.width, this.height);
 
     lctx.globalCompositeOperation = 'destination-out';
 
-    // 1. Fog-of-war explored memory (soft dim recall of previously seen corridors)
     for (let row = 0; row < GRID_ROWS; row++) {
       for (let col = 0; col < GRID_COLS; col++) {
         const mem = this.exploredTiles[row * GRID_COLS + col];
@@ -432,7 +776,6 @@ export class GameRenderer {
       }
     }
 
-    // 2. Warm amber emergency lanterns near extraction elevator tiles
     const lanterns = this._getExtractionLanternPoints(tileMap);
     for (let i = 0; i < lanterns.length; i++) {
       const lp = lanterns[i];
@@ -448,7 +791,6 @@ export class GameRenderer {
       lctx.fill();
     }
 
-    // 3. Faint pulsing distress lights on trapped workers
     if (workers) {
       for (const w of workers.getWorkers()) {
         if (w.state === WORKER_STATES.LOST || w.state === WORKER_STATES.EXTRACTED) continue;
@@ -478,7 +820,6 @@ export class GameRenderer {
       }
     }
 
-    // 4. Subtle canister micro-glint
     if (oxygen) {
       for (const c of oxygen.getCanisters()) {
         if (c.collected) continue;
@@ -493,7 +834,6 @@ export class GameRenderer {
       }
     }
 
-    // 5. Player ambient halo (wall-occluded)
     if (playerPos && visibility) {
       const ambientR = visibility.ambientRadius + 8;
       if (visibility.ambientPolygon && visibility.ambientPolygon.length > 2) {
@@ -530,7 +870,6 @@ export class GameRenderer {
         lctx.restore();
       }
 
-      // 6. Directional headlamp cone (raycast-occluded with padded wall-face reveal)
       if (visibility.conePolygon && visibility.conePolygon.length > 2) {
         lctx.save();
         lctx.beginPath();
@@ -580,7 +919,6 @@ export class GameRenderer {
   }
 
   _renderColoredLightBlooms(ctx, { playerPos, tileMap, visibility, workers, oxygen, simTime }) {
-    // 1. Warm amber extraction lantern atmospheric tint
     const lanterns = this._getExtractionLanternPoints(tileMap);
     for (let i = 0; i < lanterns.length; i++) {
       const lp = lanterns[i];
@@ -595,7 +933,6 @@ export class GameRenderer {
       ctx.fill();
     }
 
-    // 2. Subtle warm headlamp scatter tint
     if (playerPos && visibility && visibility.conePolygon && visibility.conePolygon.length > 2) {
       ctx.save();
       ctx.beginPath();
@@ -620,7 +957,6 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // 3. Faint worker distress glow tint
     if (workers) {
       for (const w of workers.getWorkers()) {
         if (w.state !== WORKER_STATES.TRAPPED) continue;
@@ -638,7 +974,6 @@ export class GameRenderer {
       }
     }
 
-    // 4. Cyan canister glint
     if (oxygen) {
       for (const c of oxygen.getCanisters()) {
         if (c.collected) continue;
@@ -659,7 +994,6 @@ export class GameRenderer {
       return;
     }
 
-    // Unstable tunnel stress highlights (amber / red) above darkness mask
     for (const hl of sonar.getHighlightedTiles()) {
       const tx = hl.col * TILE_SIZE;
       const ty = hl.row * TILE_SIZE;
@@ -678,7 +1012,6 @@ export class GameRenderer {
       ctx.strokeRect(tx + 0.5, ty + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
     }
 
-    // Trapped worker silhouettes revealed through walls
     for (const rw of sonar.getRevealedWorkers()) {
       const strokeColor = rw.panicked
         ? `rgba(248, 113, 113, ${rw.alpha.toFixed(3)})`
@@ -693,7 +1026,6 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Inner silhouette cross
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(rw.x - 4, rw.y);
@@ -704,7 +1036,6 @@ export class GameRenderer {
       ctx.lineWidth = 1;
     }
 
-    // Expanding circular sonar wavefront
     for (const wave of sonar.getActiveWaves()) {
       ctx.strokeStyle = `rgba(56, 189, 248, ${(wave.alpha * 0.85).toFixed(3)})`;
       ctx.lineWidth = 2;
@@ -716,7 +1047,6 @@ export class GameRenderer {
   }
 
   _renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime }) {
-    // Mouse reticle during active play
     const isPlayable = hud.mode === GAME_STATES.PLAYING || hud.mode === GAME_STATES.STAGE_SHIFT_WARNING;
     if (isPlayable && inputSnapshot && inputSnapshot.mouse && inputSnapshot.mouse.inside) {
       const mx = Math.round(inputSnapshot.mouse.x);
@@ -731,7 +1061,6 @@ export class GameRenderer {
       ctx.stroke();
     }
 
-    // Top tactical HUD bar
     ctx.fillStyle = 'rgba(7, 10, 16, 0.88)';
     ctx.fillRect(14, 12, this.width - 28, 44);
     ctx.strokeStyle =
@@ -747,7 +1076,6 @@ export class GameRenderer {
     ctx.fillStyle = '#f59e0b';
     ctx.fillText(`SEC ${hud.sectorCode} (${hud.currentLevelIndex}/${hud.totalLevels})`, 26, 20);
 
-    // Oxygen Bar & Clock
     const o2Critical = hud.alerts && hud.alerts.criticalOxygen;
     ctx.fillStyle = o2Critical ? '#f87171' : '#e2e8f0';
     ctx.fillText(`O2 ${formatClock(hud.remainingTime)}`, 166, 20);
@@ -756,7 +1084,6 @@ export class GameRenderer {
     ctx.fillStyle = o2Critical ? '#ef4444' : hud.alerts?.lowOxygen ? '#f59e0b' : '#38bdf8';
     ctx.fillRect(166, 38, Math.round(130 * hud.timeRatio), 7);
 
-    // Structural Integrity Bar
     const intCritical = hud.alerts && hud.alerts.criticalIntegrity;
     ctx.fillStyle = intCritical ? '#f87171' : '#e2e8f0';
     ctx.fillText(`STRUCT ${Math.round(hud.structuralIntegrity)}%`, 322, 20);
@@ -765,7 +1092,6 @@ export class GameRenderer {
     ctx.fillStyle = intCritical ? '#ef4444' : hud.alerts?.lowIntegrity ? '#f59e0b' : '#34d399';
     ctx.fillRect(322, 38, Math.round(120 * hud.integrityRatio), 7);
 
-    // Rescued count & Sonar readiness
     ctx.fillStyle = hud.alerts?.allRescued ? '#34d399' : '#e2e8f0';
     ctx.fillText(`MINERS ${hud.rescuedCount}/${hud.totalWorkers}`, 470, 20);
     ctx.font = '11px "Cascadia Mono", Consolas, monospace';
@@ -789,7 +1115,6 @@ export class GameRenderer {
     );
     ctx.textAlign = 'left';
 
-    // Stage shift warning banner
     if (hud.mode === GAME_STATES.STAGE_SHIFT_WARNING) {
       const blink = 0.25 + 0.25 * Math.abs(Math.sin(simTime * 10));
       ctx.fillStyle = `rgba(239, 68, 68, ${blink.toFixed(3)})`;
@@ -807,7 +1132,6 @@ export class GameRenderer {
       ctx.textAlign = 'left';
     }
 
-    // Modal state overlays
     if (hud.mode === GAME_STATES.TITLE) {
       this._renderModalBox(
         ctx,
@@ -922,11 +1246,11 @@ export class GameRenderer {
       ctx.translate(shakeX, shakeY);
     }
 
-    // Layer 1: Floor & tilemap geometry
+    // Layer 1: Textured bedrock strata & subterranean tile art
     this._renderFloorAndWalls(ctx, tileMap, simTime);
 
-    // Layer 2: Pickups, debris/boulders, workers, player
-    this._renderEntities(ctx, { player, workers, hazards, oxygen, alpha, simTime });
+    // Layer 2: Ambient & hazard dust motes, canisters, boulders, waving miners, articulated rescuer
+    this._renderEntities(ctx, { player, workers, hazards, oxygen, hud, alpha, simTime });
 
     // Layer 3: Dynamic headlamp raycast visibility & offscreen darkness masking
     const isGameplay =
@@ -969,6 +1293,7 @@ export class GameRenderer {
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(this.lightCanvas, 0, 0);
       ctx.imageSmoothingEnabled = prevSmooth;
+
       this._renderColoredLightBlooms(ctx, {
         playerPos,
         tileMap,
@@ -978,7 +1303,6 @@ export class GameRenderer {
         simTime,
       });
     } else if (isGameplay) {
-      // Fallback atmospheric gloom if no offscreen canvas exists in headless mock environments
       ctx.fillStyle = 'rgba(3, 5, 10, 0.55)';
       ctx.fillRect(0, 0, this.width, this.height);
     }
@@ -990,7 +1314,7 @@ export class GameRenderer {
 
     ctx.restore();
 
-    // Layer 5: Diegetic HUD bar & screen overlays (shake-free)
+    // Layer 5: Diegetic HUD bar & screen overlays
     if (hud) {
       this._renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime });
     }
