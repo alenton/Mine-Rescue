@@ -596,6 +596,7 @@ export function createGameRuntime({
     oxygen.reset();
     sonar.reset();
     renderer.resetFog();
+    renderer.resetEffects();
     player.reset(LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5, 0);
     actorState.sonarPulse = 0;
     actorState.extractFlash = 0;
@@ -642,6 +643,7 @@ export function createGameRuntime({
         fsm.retryLevel(null, { skipBriefing: false });
       }
       fsm.tick(dt);
+      renderer.processStepEvents(dt, { hazards, hud: fsm.getHudState() });
       return;
     }
 
@@ -674,6 +676,8 @@ export function createGameRuntime({
     if (stepResult.expired) {
       if (stepResult.totalCollapse) {
         hazards.triggerTotalCollapse(tileMap, player);
+        renderer.emitCollapseExplosion(player.x, player.y, 18);
+        renderer.triggerDirectionalShake(0.86, 0.5, 1.0, 0.45);
       }
       return;
     }
@@ -685,8 +689,9 @@ export function createGameRuntime({
     actorState.activeSimTicks += 1;
     player.update(dt, tickInput, tileMap);
 
+    let pingResult = null;
     if (tickInput.sonarPressed) {
-      const pingResult = sonar.triggerPing(player.x, player.y, {
+      pingResult = sonar.triggerPing(player.x, player.y, {
         tileMap,
         workers,
         hazards,
@@ -710,16 +715,31 @@ export function createGameRuntime({
       simTime: loop.simTime,
     });
     if (workerEvents.tethered.length > 0) {
-      hazards.notifyWorkerRescue('pickup', tileMap);
+      const shifted = hazards.notifyWorkerRescue('pickup', tileMap);
+      hazardEvents.bulkheadShifts.push(...shifted);
     }
     if (workerEvents.stabilized.length > 0) {
-      hazards.notifyWorkerRescue('stabilized', tileMap);
+      const shifted = hazards.notifyWorkerRescue('stabilized', tileMap);
+      hazardEvents.bulkheadShifts.push(...shifted);
     }
     if (workerEvents.extracted.length > 0) {
-      hazards.notifyWorkerRescue('extracted', tileMap);
+      const shifted = hazards.notifyWorkerRescue('extracted', tileMap);
+      hazardEvents.bulkheadShifts.push(...shifted);
     }
-    oxygen.update(dt, { player, tileMap, fsm, hazards });
+    const oxygenEvents = oxygen.update(dt, { player, tileMap, fsm, hazards });
     sonar.update(dt, { tileMap });
+
+    renderer.processStepEvents(dt, {
+      hazardEvents,
+      workerEvents,
+      oxygenEvents,
+      pingResult,
+      player,
+      tileMap,
+      hazards,
+      sonar,
+      hud: fsm.getHudState(),
+    });
 
     if (tickInput.extractPressed) {
       actorState.extractFlash = 1;

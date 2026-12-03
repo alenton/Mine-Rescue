@@ -14,6 +14,9 @@ const LOGICAL_WIDTH = GRID_PIXEL_WIDTH;
 const LOGICAL_HEIGHT = GRID_PIXEL_HEIGHT;
 const WALL_FACE_ILLUMINATION_PAD = 10;
 const AMBIENT_MOTE_COUNT = 28;
+const MAX_FX_PARTICLES = 320;
+const MAX_RIPPLE_RINGS = 32;
+const MAX_SHAKE_OFFSET = 8.5;
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -63,7 +66,8 @@ function createAmbientMotes() {
 /**
  * 2D Canvas layered renderer implementing procedural subterranean tile art,
  * articulated rescuer & waving miner sprites, animated hydraulic bulkheads,
- * dust motes, offscreen headlamp darkness masking, and tactical HUD.
+ * particle effects (dust falls, spark bursts, rubble explosions, sonar ripples),
+ * directional micro-screen-shake, offscreen headlamp darkness masking, and HUD.
  */
 export class GameRenderer {
   constructor({ createOffscreenCanvas = createDefaultOffscreenCanvas } = {}) {
@@ -78,11 +82,433 @@ export class GameRenderer {
     this.exploredTiles = new Float32Array(GRID_COLS * GRID_ROWS);
     this._ambientMotes = createAmbientMotes();
     this._lastVisibility = null;
+
+    // Phase 14 FX & directional micro-screen-shake state
+    this.particles = [];
+    this.rippleRings = [];
+    this.shakeImpulses = [];
+    this.shakeOffset = { x: 0, y: 0 };
+    this._fxSeed = 1;
+    this._seenWorkerReveals = new Set();
+  }
+
+  _nextRand() {
+    this._fxSeed = (this._fxSeed * 1664525 + 1013904223) >>> 0;
+    return this._fxSeed / 4294967296;
   }
 
   resetFog() {
     this.exploredTiles.fill(0);
     this._lastVisibility = null;
+  }
+
+  resetEffects() {
+    this.particles = [];
+    this.rippleRings = [];
+    this.shakeImpulses = [];
+    this.shakeOffset = { x: 0, y: 0 };
+    this._seenWorkerReveals.clear();
+  }
+
+  _pushParticle(particle) {
+    if (this.particles.length >= MAX_FX_PARTICLES) {
+      this.particles.shift();
+    }
+    this.particles.push(particle);
+  }
+
+  emitDustFall(x, y, count = 3, { intensity = 0.6 } = {}) {
+    for (let i = 0; i < count; i++) {
+      const r1 = this._nextRand();
+      const r2 = this._nextRand();
+      const r3 = this._nextRand();
+      const life = 0.55 + r1 * 0.55;
+      this._pushParticle({
+        kind: 'dust_fall',
+        x: clamp(x + (r2 - 0.5) * 24, 0, this.width),
+        y: clamp(y + (r3 - 0.5) * 14, 0, this.height),
+        vx: (r1 - 0.5) * 14,
+        vy: 26 + r2 * 38 * (0.6 + intensity * 0.5),
+        size: 1.4 + r3 * 1.8,
+        swayPhase: r2 * Math.PI * 2,
+        life,
+        maxLife: life,
+        alpha: 0.55,
+        color: r1 > 0.45 ? '214, 198, 169' : '148, 163, 184',
+      });
+    }
+  }
+
+  emitBulkheadSparks(x, y, count = 12, { warningOnly = false } = {}) {
+    const actualCount = warningOnly ? Math.max(3, Math.floor(count * 0.4)) : count;
+    for (let i = 0; i < actualCount; i++) {
+      const angle = this._nextRand() * Math.PI * 2;
+      const speed = (warningOnly ? 65 : 115) + this._nextRand() * (warningOnly ? 70 : 140);
+      const life = (warningOnly ? 0.2 : 0.28) + this._nextRand() * 0.26;
+      const px = x + (this._nextRand() - 0.5) * 18;
+      const py = y + (this._nextRand() - 0.5) * 14;
+      this._pushParticle({
+        kind: 'spark',
+        x: px,
+        y: py,
+        prevX: px,
+        prevY: py,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        gravity: 220,
+        life,
+        maxLife: life,
+        alpha: 1,
+        color: this._nextRand() > 0.35 ? '#fef08a' : '#f59e0b',
+      });
+    }
+  }
+
+  emitCollapseExplosion(x, y, count = 14) {
+    // Angular flying rubble chunks with vertical bounce
+    const chunkColors = ['#5c4637', '#3d2f25', '#785c47', '#475569'];
+    for (let i = 0; i < count; i++) {
+      const angle = this._nextRand() * Math.PI * 2;
+      const speed = 65 + this._nextRand() * 145;
+      const life = 0.5 + this._nextRand() * 0.45;
+      this._pushParticle({
+        kind: 'rubble_chunk',
+        x: x + (this._nextRand() - 0.5) * 10,
+        y: y + (this._nextRand() - 0.5) * 10,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        z: 4 + this._nextRand() * 14,
+        vz: 85 + this._nextRand() * 110,
+        size: 2.8 + this._nextRand() * 3.4,
+        rot: this._nextRand() * Math.PI * 2,
+        rotSpeed: (this._nextRand() - 0.5) * 14,
+        life,
+        maxLife: life,
+        alpha: 1,
+        color: chunkColors[i % chunkColors.length],
+      });
+    }
+
+    // Expanding dust shockwave puffs
+    for (let i = 0; i < 6; i++) {
+      const angle = (i / 6) * Math.PI * 2 + this._nextRand() * 0.5;
+      const speed = 22 + this._nextRand() * 36;
+      const life = 0.48 + this._nextRand() * 0.32;
+      this._pushParticle({
+        kind: 'smoke_puff',
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        radius: 5 + this._nextRand() * 4,
+        growRate: 24 + this._nextRand() * 14,
+        life,
+        maxLife: life,
+        alpha: 0.55,
+      });
+    }
+  }
+
+  emitSonarRipple(x, y, {
+    maxRadius = 44,
+    speed = 110,
+    color = '56, 189, 248',
+    lineWidth = 1.6,
+    delay = 0,
+  } = {}) {
+    if (this.rippleRings.length >= MAX_RIPPLE_RINGS) {
+      this.rippleRings.shift();
+    }
+    this.rippleRings.push({
+      x,
+      y,
+      radius: 4,
+      maxRadius,
+      speed,
+      color,
+      lineWidth,
+      delay,
+      alpha: 0.9,
+    });
+  }
+
+  triggerDirectionalShake(dirX, dirY, intensity = 0.4, duration = 0.28, frequency = 52) {
+    const len = Math.hypot(dirX, dirY);
+    const nx = len > 1e-4 ? dirX / len : 1;
+    const ny = len > 1e-4 ? dirY / len : 0;
+    this.shakeImpulses.push({
+      dirX: nx,
+      dirY: ny,
+      intensity: clamp(intensity, 0.05, 1.5),
+      age: 0,
+      duration: Math.max(0.08, duration),
+      frequency,
+    });
+  }
+
+  triggerShakeFromSource(sourceX, sourceY, listenerX, listenerY, intensity = 0.45, duration = 0.3) {
+    const dx = sourceX - listenerX;
+    const dy = sourceY - listenerY;
+    const dist = Math.hypot(dx, dy);
+    const attenuation = clamp(1 - dist / 820, 0.3, 1);
+    const dirX = dist > 2 ? dx / dist : Math.cos(this._nextRand() * Math.PI * 2);
+    const dirY = dist > 2 ? dy / dist : Math.sin(this._nextRand() * Math.PI * 2);
+    this.triggerDirectionalShake(dirX, dirY, intensity * attenuation, duration, 54);
+  }
+
+  /**
+   * Advances particles, sonar ripples, and directional micro-screen-shake on the fixed loop,
+   * consuming simulation events emitted by hazards, workers, sonar, and oxygen systems.
+   */
+  processStepEvents(
+    dt,
+    {
+      hazardEvents = null,
+      workerEvents = null,
+      oxygenEvents = null,
+      pingResult = null,
+      player = null,
+      tileMap = null,
+      hazards = null,
+      sonar = null,
+      hud = null,
+    } = {}
+  ) {
+    if (!Number.isFinite(dt) || dt <= 0) {
+      return;
+    }
+
+    const px = player ? player.x : this.width * 0.5;
+    const py = player ? player.y : this.height * 0.5;
+
+    // 1. Consume hazard events -> sparks, rubble explosions, dust falls, directional shakes
+    if (hazardEvents) {
+      for (const creak of hazardEvents.creaks || []) {
+        this.emitDustFall(creak.x, creak.y - 8, 2, { intensity: creak.intensity });
+      }
+      for (const col of hazardEvents.collapses || []) {
+        this.emitCollapseExplosion(col.x, col.y, 14);
+        this.triggerShakeFromSource(col.x, col.y, px, py, 0.72, 0.36);
+      }
+      for (const imp of hazardEvents.boulderImpacts || []) {
+        this.emitCollapseExplosion(imp.x, imp.y, 8);
+        this.triggerShakeFromSource(imp.x, imp.y, px, py, 0.42, 0.24);
+      }
+      for (const bw of hazardEvents.bulkheadWarnings || []) {
+        if (tileMap && bw.channel) {
+          for (const cell of tileMap.findTilesByType(TILE_TYPES.GATE)) {
+            if (cell.gateChannel === bw.channel) {
+              const center = tileMap.tileToWorldCenter(cell.col, cell.row);
+              this.emitBulkheadSparks(center.x, center.y, 6, { warningOnly: true });
+            }
+          }
+        }
+      }
+      for (const bs of hazardEvents.bulkheadShifts || []) {
+        for (const c of bs.cells || []) {
+          const cx = c.col * TILE_SIZE + TILE_SIZE * 0.5;
+          const cy = c.row * TILE_SIZE + TILE_SIZE * 0.5;
+          this.emitBulkheadSparks(cx, cy, 12, { warningOnly: false });
+          this.triggerShakeFromSource(cx, cy, px, py, 0.32, 0.2);
+        }
+      }
+      for (const tw of hazardEvents.tectonicWarnings || []) {
+        this.triggerDirectionalShake(0.85, 0.52, 0.25, 0.35, 62);
+        for (const c of [...(tw.closeCells || []), ...(tw.openCells || [])]) {
+          this.emitDustFall(c.col * TILE_SIZE + 16, c.row * TILE_SIZE + 12, 3, { intensity: 0.9 });
+        }
+      }
+      for (const ts of hazardEvents.tectonicShifts || []) {
+        for (const c of [...(ts.closed || []), ...(ts.opened || [])]) {
+          this.emitCollapseExplosion(c.x, c.y, 12);
+          this.emitBulkheadSparks(c.x, c.y, 6, { warningOnly: false });
+        }
+        this.triggerDirectionalShake(0.65, -0.76, 0.9, 0.42, 48);
+      }
+    }
+
+    // 2. Consume worker beacon & rescue ripples
+    if (workerEvents) {
+      for (const b of workerEvents.beacons || []) {
+        this.emitSonarRipple(b.x, b.y, {
+          maxRadius: b.panicked ? 38 : 30,
+          speed: b.panicked ? 95 : 70,
+          color: b.panicked ? '239, 68, 68' : '245, 158, 11',
+          lineWidth: 1.5,
+        });
+      }
+      for (const st of workerEvents.stabilized || []) {
+        this.emitSonarRipple(st.x, st.y, {
+          maxRadius: 46,
+          speed: 120,
+          color: '52, 211, 153',
+          lineWidth: 2,
+        });
+      }
+    }
+
+    // 3. Consume canister collection ripples
+    if (oxygenEvents) {
+      for (const col of oxygenEvents.collected || []) {
+        this.emitSonarRipple(col.x, col.y, {
+          maxRadius: 40,
+          speed: 130,
+          color: '34, 211, 238',
+          lineWidth: 2,
+        });
+      }
+    }
+
+    // 4. Sonar ping trailing harmonic ripple rings + newly swept worker resonance rings
+    if (pingResult && pingResult.triggered && pingResult.wave) {
+      this._seenWorkerReveals.clear();
+      this.emitSonarRipple(pingResult.wave.x, pingResult.wave.y, {
+        maxRadius: 190,
+        speed: 440,
+        color: '125, 211, 252',
+        lineWidth: 1.5,
+        delay: 0.07,
+      });
+      this.emitSonarRipple(pingResult.wave.x, pingResult.wave.y, {
+        maxRadius: 130,
+        speed: 360,
+        color: '14, 165, 233',
+        lineWidth: 1.2,
+        delay: 0.14,
+      });
+      this.triggerDirectionalShake(0, 1, 0.12, 0.15, 64);
+    }
+
+    if (sonar) {
+      for (const rw of sonar.getRevealedWorkers()) {
+        if (!this._seenWorkerReveals.has(rw.id)) {
+          this._seenWorkerReveals.add(rw.id);
+          this.emitSonarRipple(rw.x, rw.y, {
+            maxRadius: 34,
+            speed: 95,
+            color: rw.panicked ? '248, 113, 113' : '56, 189, 248',
+            lineWidth: 1.8,
+          });
+        }
+      }
+    }
+
+    // 5. Periodic stage shift tremor dust falls & directional micro-shake
+    if (hud && hud.mode === GAME_STATES.STAGE_SHIFT_WARNING) {
+      if (this._nextRand() < 0.35) {
+        this.triggerDirectionalShake(0.92, 0.39, 0.14, 0.14, 68);
+      }
+      if (tileMap && this._nextRand() < 0.45) {
+        for (const cell of tileMap.cells) {
+          if (cell.shiftTarget && this._nextRand() < 0.25) {
+            const c = tileMap.tileToWorldCenter(cell.col, cell.row);
+            this.emitDustFall(c.x, c.y - 10, 1, { intensity: 0.85 });
+          }
+        }
+      }
+    }
+
+    // 6. Step active FX particles
+    const nextParticles = [];
+    for (const p of this.particles) {
+      p.life -= dt;
+      if (p.life <= 0) {
+        continue;
+      }
+
+      const lifeRatio = clamp(p.life / p.maxLife, 0, 1);
+
+      if (p.kind === 'dust_fall') {
+        p.swayPhase += dt * 7.5;
+        p.x += (p.vx + Math.sin(p.swayPhase) * 9) * dt;
+        p.y += p.vy * dt;
+        p.alpha = lifeRatio * 0.55;
+      } else if (p.kind === 'spark') {
+        p.prevX = p.x;
+        p.prevY = p.y;
+        p.vy += p.gravity * dt;
+        p.vx *= Math.max(0, 1 - dt * 4.5);
+        p.vy *= Math.max(0, 1 - dt * 2.5);
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.alpha = lifeRatio;
+      } else if (p.kind === 'rubble_chunk') {
+        p.vz -= 480 * dt;
+        p.z += p.vz * dt;
+        if (p.z <= 0) {
+          p.z = 0;
+          p.vz = Math.abs(p.vz) * 0.38;
+          p.vx *= 0.65;
+          p.vy *= 0.65;
+        }
+        p.vx *= Math.max(0, 1 - dt * 2.4);
+        p.vy *= Math.max(0, 1 - dt * 2.4);
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.rot += p.rotSpeed * dt;
+        p.alpha = clamp(lifeRatio * 1.4, 0, 1);
+      } else if (p.kind === 'smoke_puff') {
+        p.vx *= Math.max(0, 1 - dt * 3.2);
+        p.vy *= Math.max(0, 1 - dt * 3.2);
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.radius += p.growRate * dt;
+        p.alpha = lifeRatio * 0.45;
+      }
+
+      nextParticles.push(p);
+    }
+    this.particles = nextParticles;
+
+    // 7. Step sonar ripple rings
+    const nextRipples = [];
+    for (const r of this.rippleRings) {
+      if (r.delay > 0) {
+        r.delay -= dt;
+        nextRipples.push(r);
+        continue;
+      }
+      r.radius += r.speed * dt;
+      r.alpha = clamp(1 - r.radius / r.maxRadius, 0, 1);
+      if (r.radius < r.maxRadius) {
+        nextRipples.push(r);
+      }
+    }
+    this.rippleRings = nextRipples;
+
+    // 8. Step directional micro-screen-shake impulses + combine with hazard cameraShake
+    let sx = 0;
+    let sy = 0;
+    const activeImpulses = [];
+    for (const imp of this.shakeImpulses) {
+      imp.age += dt;
+      if (imp.age >= imp.duration) {
+        continue;
+      }
+      const decay = Math.pow(1 - imp.age / imp.duration, 2);
+      const osc = Math.sin(imp.age * imp.frequency);
+      const perpX = -imp.dirY;
+      const perpY = imp.dirX;
+      const perpOsc = Math.cos(imp.age * (imp.frequency * 1.37)) * 0.18;
+      const amp = imp.intensity * decay * 6.5;
+
+      sx += (imp.dirX * osc + perpX * perpOsc) * amp;
+      sy += (imp.dirY * osc + perpY * perpOsc) * amp;
+      activeImpulses.push(imp);
+    }
+    this.shakeImpulses = activeImpulses;
+
+    if (hazards && hazards.cameraShake > 0.01) {
+      const t = (hud ? hud.levelElapsed : 0) || 0;
+      const hAmp = hazards.cameraShake * 4.5;
+      sx += Math.sin(t * 59) * hAmp;
+      sy += Math.cos(t * 71) * hAmp;
+    }
+
+    this.shakeOffset = {
+      x: clamp(sx, -MAX_SHAKE_OFFSET, MAX_SHAKE_OFFSET),
+      y: clamp(sy, -MAX_SHAKE_OFFSET, MAX_SHAKE_OFFSET),
+    };
   }
 
   _updateExploredMemory(visibility, sonar) {
@@ -119,11 +545,9 @@ export class GameRenderer {
   }
 
   _renderFloorAndWalls(ctx, tileMap, simTime) {
-    // Base excavated shaft floor
     ctx.fillStyle = '#0b1018';
     ctx.fillRect(0, 0, this.width, this.height);
 
-    // Subtle subterranean rock-floor grid lines
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.05)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -143,7 +567,6 @@ export class GameRenderer {
       return;
     }
 
-    // Batched floor grit & bedrock strata paths for crisp multi-layered geology
     const wallCells = [];
     for (const cell of tileMap.cells) {
       const tx = cell.col * TILE_SIZE;
@@ -155,14 +578,12 @@ export class GameRenderer {
           ctx.fillStyle = 'rgba(255, 255, 255, 0.015)';
           ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
         }
-        // Subtle floor gravel flecks and worn rail tie marks
         if (h > 0.45) {
           ctx.fillStyle = 'rgba(148, 163, 184, 0.07)';
           ctx.fillRect(tx + Math.floor(h * 18) + 4, ty + Math.floor(((h * 17) % 1) * 18) + 4, 2, 2);
           ctx.fillRect(tx + Math.floor(((h * 31) % 1) * 20) + 6, ty + Math.floor(((h * 11) % 1) * 18) + 8, 2, 1);
         }
         if (tileMap.isSolid(cell.col, cell.row - 1)) {
-          // South wall overhang ambient occlusion shadow onto floor
           ctx.fillStyle = 'rgba(2, 4, 8, 0.45)';
           ctx.fillRect(tx, ty, TILE_SIZE, 5);
         }
@@ -185,7 +606,6 @@ export class GameRenderer {
         this._drawSupportPillarTile(ctx, tx, ty, cell);
       }
 
-      // Tectonic shift warning telegraphs
       if (cell.shiftTarget) {
         const pulse = 0.45 + 0.55 * Math.abs(Math.sin(simTime * 10));
         ctx.fillStyle =
@@ -201,7 +621,6 @@ export class GameRenderer {
       }
     }
 
-    // Add batched mineral glints across bedrock strata
     if (wallCells.length > 0) {
       ctx.fillStyle = 'rgba(217, 119, 6, 0.22)';
       for (const wc of wallCells) {
@@ -217,11 +636,9 @@ export class GameRenderer {
   }
 
   _drawBedrockStrataTile(ctx, tx, ty, cell, tileMap, h) {
-    // Deep slate base
     ctx.fillStyle = '#141c28';
     ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
 
-    // Sedimentary geological strata bands (tilted/stepped per tile hash)
     const offsetA = Math.floor(h * 6);
     const offsetB = Math.floor(((h * 7) % 1) * 6);
     ctx.fillStyle = '#1b2636';
@@ -231,7 +648,6 @@ export class GameRenderer {
     ctx.fillStyle = '#223044';
     ctx.fillRect(tx + 2, ty + 23, TILE_SIZE - 4, 4);
 
-    // Subtle diagonal quartz/cleavage fracture line
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
     ctx.beginPath();
     ctx.moveTo(tx + 3 + offsetA, ty + 3);
@@ -239,7 +655,6 @@ export class GameRenderer {
     ctx.lineTo(tx + 24, ty + 28 - offsetA);
     ctx.stroke();
 
-    // Exposed shaft-facing rim bevels for crisp architectural readability
     const topExposed = !tileMap.isSolid(cell.col, cell.row - 1);
     const bottomExposed = !tileMap.isSolid(cell.col, cell.row + 1);
     const leftExposed = !tileMap.isSolid(cell.col - 1, cell.row);
@@ -267,7 +682,6 @@ export class GameRenderer {
     ctx.fillStyle = '#1c1511';
     ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
 
-    // Jagged fallen boulder pile
     ctx.fillStyle = '#3d2f25';
     ctx.fillRect(tx + 2, ty + 4, 13, 12);
     ctx.fillRect(tx + 16, ty + 14, 13, 14);
@@ -289,7 +703,6 @@ export class GameRenderer {
     ctx.fillStyle = '#161311';
     ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
 
-    // Timber cross-beams framing weak ceiling overhead
     ctx.fillStyle = '#38271a';
     ctx.fillRect(tx + 1, ty + 1, TILE_SIZE - 2, 4);
     ctx.fillRect(tx + 1, ty + TILE_SIZE - 5, TILE_SIZE - 2, 4);
@@ -300,7 +713,6 @@ export class GameRenderer {
     ctx.strokeStyle = 'rgba(245, 158, 11, 0.16)';
     ctx.strokeRect(tx + 1.5, ty + 1.5, TILE_SIZE - 3, TILE_SIZE - 3);
 
-    // Hairline fractures intensify from 0.5 -> 0.99
     if (cell.fractured || cell.stress >= 0.3) {
       const intensity = clamp((cell.stress - 0.3) / 0.7, 0.18, 1);
       ctx.strokeStyle =
@@ -357,11 +769,9 @@ export class GameRenderer {
     ctx.fillStyle = '#131d19';
     ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
 
-    // Industrial steel safety cage deck & hazard diagonal ticks
     ctx.fillStyle = '#1e293b';
     ctx.fillRect(tx + 4, ty + 4, TILE_SIZE - 8, TILE_SIZE - 8);
 
-    // Perforated steel grate bars
     ctx.strokeStyle = '#334155';
     ctx.beginPath();
     for (let x = 8; x <= 24; x += 4) {
@@ -370,7 +780,6 @@ export class GameRenderer {
     }
     ctx.stroke();
 
-    // Amber safety frame & corner hydraulic guide beacons
     ctx.strokeStyle = '#f59e0b';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(tx + 2, ty + 2, TILE_SIZE - 4, TILE_SIZE - 4);
@@ -385,7 +794,6 @@ export class GameRenderer {
   }
 
   _drawHydraulicBulkheadTile(ctx, tx, ty, cell, simTime) {
-    // Track sill & industrial threshold stripes
     ctx.fillStyle = '#0d131c';
     ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
     ctx.fillStyle = '#1e293b';
@@ -394,16 +802,13 @@ export class GameRenderer {
     const closedRatio = clamp(1 - (cell.gateProgress || 0), 0, 1);
     const leafWidth = Math.round((TILE_SIZE * 0.5 - 1) * closedRatio);
 
-    // Left & right bi-parting hydraulic steel blast leaves
     if (leafWidth > 1) {
-      // Left leaf
       ctx.fillStyle = '#334155';
       ctx.fillRect(tx + 1, ty + 2, leafWidth, TILE_SIZE - 4);
       ctx.fillStyle = '#475569';
       ctx.fillRect(tx + 2, ty + 4, Math.max(1, leafWidth - 3), 5);
       ctx.fillRect(tx + 2, ty + TILE_SIZE - 9, Math.max(1, leafWidth - 3), 5);
 
-      // Right leaf
       const rightX = tx + TILE_SIZE - 1 - leafWidth;
       ctx.fillStyle = '#334155';
       ctx.fillRect(rightX, ty + 2, leafWidth, TILE_SIZE - 4);
@@ -411,13 +816,11 @@ export class GameRenderer {
       ctx.fillRect(rightX + 1, ty + 4, Math.max(1, leafWidth - 3), 5);
       ctx.fillRect(rightX + 1, ty + TILE_SIZE - 9, Math.max(1, leafWidth - 3), 5);
 
-      // Steel outline & interlocking piston seam
       ctx.strokeStyle = cell.telegraphIntensity > 0 ? '#f59e0b' : '#64748b';
       ctx.strokeRect(tx + 1.5, ty + 2.5, Math.max(1, leafWidth - 1), TILE_SIZE - 5);
       ctx.strokeRect(rightX + 0.5, ty + 2.5, Math.max(1, leafWidth - 1), TILE_SIZE - 5);
     }
 
-    // Steel side jambs with hydraulic status LED
     ctx.fillStyle = '#1e293b';
     ctx.fillRect(tx, ty, 3, TILE_SIZE);
     ctx.fillRect(tx + TILE_SIZE - 3, ty, 3, TILE_SIZE);
@@ -435,7 +838,6 @@ export class GameRenderer {
 
   _drawSupportPillarTile(ctx, tx, ty, cell) {
     if (cell.destroyed) {
-      // Splintered timber planks & twisted steel gusset
       ctx.fillStyle = '#261b12';
       ctx.fillRect(tx + 6, ty + 9, 18, 4);
       ctx.fillRect(tx + 9, ty + 18, 14, 4);
@@ -444,12 +846,10 @@ export class GameRenderer {
       return;
     }
 
-    // Contact shadow
     ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
     ctx.fillRect(tx + 6, ty + 7, TILE_SIZE - 10, TILE_SIZE - 10);
 
     if (cell.braced) {
-      // Diagonal steel hydraulic brace struts anchored outward
       ctx.strokeStyle = '#64748b';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
@@ -461,13 +861,11 @@ export class GameRenderer {
       ctx.lineWidth = 1;
     }
 
-    // Core heavy oak timber column
     ctx.fillStyle = '#5c3c22';
     ctx.fillRect(tx + 6, ty + 6, TILE_SIZE - 12, TILE_SIZE - 12);
     ctx.fillStyle = '#785130';
     ctx.fillRect(tx + 8, ty + 8, TILE_SIZE - 16, 4);
 
-    // Steel collar bracket & corner rivets
     ctx.strokeStyle = cell.braced ? '#34d399' : '#94a3b8';
     ctx.lineWidth = cell.braced ? 2 : 1.5;
     ctx.strokeRect(tx + 6.5, ty + 6.5, TILE_SIZE - 13, TILE_SIZE - 13);
@@ -485,7 +883,6 @@ export class GameRenderer {
     const isMoving = Boolean(player.moving);
     const stride = isMoving ? Math.sin(player.stepPhase || 0) : 0;
 
-    // Ground contact shadow
     ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
     ctx.beginPath();
     if (typeof ctx.ellipse === 'function') {
@@ -499,12 +896,10 @@ export class GameRenderer {
     ctx.translate(pos.x, pos.y);
     ctx.rotate(angle);
 
-    // Animated boots stepping forward/back
     ctx.fillStyle = '#1e293b';
     ctx.fillRect(-3 + stride * 4, -8, 6, 4);
     ctx.fillRect(-3 - stride * 4, 4, 6, 4);
 
-    // Rear pressurized twin Oxygen pack
     const o2Critical = hud && hud.alerts && hud.alerts.criticalOxygen;
     ctx.fillStyle = '#334155';
     ctx.fillRect(-10, -6, 5, 12);
@@ -514,24 +909,20 @@ export class GameRenderer {
     ctx.fillRect(-9, -4, 3, 3);
     ctx.fillRect(-9, 1, 3, 3);
 
-    // Articulated hazard-suit shoulders & arms
     ctx.fillStyle = '#c2410c';
     ctx.fillRect(-3 - stride * 1.5, -9, 7, 4);
     ctx.fillRect(-3 + stride * 1.5, 5, 7, 4);
 
-    // Torso armor vest
     ctx.fillStyle = '#ea580c';
     ctx.beginPath();
     ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Forward handheld sonar/brace emitter
     ctx.fillStyle = '#64748b';
     ctx.fillRect(5, 2, 5, 3);
     ctx.fillStyle = '#38bdf8';
     ctx.fillRect(9, 2.5, 2, 2);
 
-    // Amber safety helmet & specular crest
     ctx.fillStyle = '#f59e0b';
     ctx.beginPath();
     ctx.arc(0.5, 0, 5.8, 0, Math.PI * 2);
@@ -543,7 +934,6 @@ export class GameRenderer {
     ctx.fillStyle = '#b45309';
     ctx.fillRect(-2, -1.5, 4, 3);
 
-    // Front headlamp mount & bright LED emitter
     ctx.fillStyle = '#1e293b';
     ctx.fillRect(5, -2.5, 3.5, 5);
     ctx.fillStyle = '#fef08a';
@@ -558,7 +948,6 @@ export class GameRenderer {
     const isStabilized =
       worker.state === WORKER_STATES.STABILIZED || worker.state === WORKER_STATES.EXTRACTED;
 
-    // Escort safety tether line when following player
     if (isFollowing && player) {
       ctx.save();
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.38)';
@@ -573,7 +962,6 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // Distress pulse ring
     if (worker.beaconPulse > 0) {
       const ringR = worker.radius + (1 - worker.beaconPulse) * 26;
       ctx.strokeStyle = worker.panicked
@@ -586,7 +974,6 @@ export class GameRenderer {
       ctx.lineWidth = 1;
     }
 
-    // Contact shadow
     ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
     ctx.beginPath();
     ctx.arc(pos.x, pos.y + 3, worker.radius * 0.85, 0, Math.PI * 2);
@@ -604,7 +991,6 @@ export class GameRenderer {
       vestColor = '#dc2626';
     }
 
-    // Waving arms animation for trapped/panicked miners
     if (isTrapped) {
       const waveRate = worker.panicked ? 14 : 5.2;
       const waveA = Math.sin(simTime * waveRate + worker.spawnX * 0.1) * (worker.panicked ? 4.5 : 3.2);
@@ -621,7 +1007,6 @@ export class GameRenderer {
       ctx.lineWidth = 1;
     }
 
-    // Torso & hard hat
     ctx.fillStyle = vestColor;
     ctx.beginPath();
     ctx.arc(pos.x, pos.y, worker.radius * 0.85, 0, Math.PI * 2);
@@ -632,14 +1017,12 @@ export class GameRenderer {
     ctx.arc(pos.x, pos.y - 1, worker.radius * 0.56, 0, Math.PI * 2);
     ctx.fill();
 
-    // Blinking helmet distress LED
     if (isTrapped) {
       const ledOn = worker.beaconPulse > 0.45 || (worker.panicked && Math.sin(simTime * 16) > 0);
       ctx.fillStyle = ledOn ? (worker.panicked ? '#ef4444' : '#fef08a') : '#78350f';
       ctx.fillRect(pos.x - 1.5, pos.y - 5, 3, 2.5);
     }
 
-    // Panic indicator badge
     if (worker.panicked && isTrapped) {
       ctx.fillStyle = '#fca5a5';
       ctx.font = 'bold 11px "Cascadia Mono", Consolas, monospace';
@@ -648,7 +1031,6 @@ export class GameRenderer {
       ctx.textAlign = 'left';
     }
 
-    // Beacon stabilization progress ring
     if (isTrapped && worker.stabilizeProgress > 0) {
       ctx.strokeStyle = '#34d399';
       ctx.lineWidth = 2.5;
@@ -665,8 +1047,42 @@ export class GameRenderer {
     }
   }
 
+  _renderWorldParticles(ctx) {
+    for (const p of this.particles) {
+      if (p.kind === 'smoke_puff') {
+        ctx.fillStyle = `rgba(168, 153, 132, ${p.alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.kind === 'dust_fall') {
+        ctx.fillStyle = `rgba(${p.color}, ${p.alpha.toFixed(3)})`;
+        ctx.fillRect(p.x - p.size * 0.5, p.y - p.size * 0.5, p.size, p.size * 1.4);
+      } else if (p.kind === 'rubble_chunk') {
+        ctx.save();
+        ctx.translate(p.x, p.y - p.z * 0.45);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.size * 0.5, -p.size * 0.5, p.size, p.size * 0.85);
+        ctx.restore();
+      }
+    }
+  }
+
+  _renderPostLightEffects(ctx) {
+    // High-contrast spark bursts glow clearly across dim cave lighting
+    for (const p of this.particles) {
+      if (p.kind !== 'spark') continue;
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(p.prevX, p.prevY);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    }
+    ctx.lineWidth = 1;
+  }
+
   _renderEntities(ctx, { player, workers, hazards, oxygen, hud, alpha, simTime }) {
-    // 1. Ambient drifting dust motes inside subterranean air
     for (const am of this._ambientMotes) {
       const mx = ((am.baseX + am.speedX * simTime) % this.width + this.width) % this.width;
       const my = ((am.baseY + am.speedY * simTime) % this.height + this.height) % this.height;
@@ -675,7 +1091,6 @@ export class GameRenderer {
       ctx.fillRect(mx, my, am.size, am.size);
     }
 
-    // 2. Emergency Oxygen/Stabilizer Canisters
     if (oxygen) {
       for (const c of oxygen.getCanisters()) {
         if (c.collected) {
@@ -700,7 +1115,6 @@ export class GameRenderer {
       }
     }
 
-    // 3. Dynamic hazard dust motes & falling cave-in boulders
     if (hazards) {
       for (const m of hazards.getDustMotes()) {
         ctx.fillStyle = `rgba(214, 198, 169, ${m.alpha.toFixed(3)})`;
@@ -725,7 +1139,8 @@ export class GameRenderer {
       }
     }
 
-    // 4. Trapped / Escorted / Stabilized Miners
+    this._renderWorldParticles(ctx);
+
     if (workers) {
       for (const w of workers.getWorkers()) {
         if (w.state === WORKER_STATES.LOST) continue;
@@ -734,7 +1149,6 @@ export class GameRenderer {
       }
     }
 
-    // 5. Articulated Player Rescuer
     if (player) {
       const pos = typeof player.getRenderPosition === 'function' ? player.getRenderPosition(alpha) : player;
       this._drawArticulatedRescuer(ctx, player, pos, hud, simTime);
@@ -990,60 +1404,69 @@ export class GameRenderer {
   }
 
   _renderSonarThroughDarkness(ctx, sonar) {
-    if (!sonar) {
-      return;
-    }
-
-    for (const hl of sonar.getHighlightedTiles()) {
-      const tx = hl.col * TILE_SIZE;
-      const ty = hl.row * TILE_SIZE;
-      if (hl.severity === 'red') {
-        ctx.fillStyle = `rgba(239, 68, 68, ${(hl.alpha * 0.42).toFixed(3)})`;
-        ctx.strokeStyle = `rgba(248, 113, 113, ${(hl.alpha * 0.85).toFixed(3)})`;
-      } else if (hl.severity === 'amber' || hl.severity === 'amber_dim') {
-        const factor = hl.severity === 'amber' ? 0.34 : 0.18;
-        ctx.fillStyle = `rgba(245, 158, 11, ${(hl.alpha * factor).toFixed(3)})`;
-        ctx.strokeStyle = `rgba(251, 191, 36, ${(hl.alpha * 0.72).toFixed(3)})`;
-      } else {
-        ctx.fillStyle = `rgba(56, 189, 248, ${(hl.alpha * 0.14).toFixed(3)})`;
-        ctx.strokeStyle = `rgba(56, 189, 248, ${(hl.alpha * 0.42).toFixed(3)})`;
+    if (sonar) {
+      for (const hl of sonar.getHighlightedTiles()) {
+        const tx = hl.col * TILE_SIZE;
+        const ty = hl.row * TILE_SIZE;
+        if (hl.severity === 'red') {
+          ctx.fillStyle = `rgba(239, 68, 68, ${(hl.alpha * 0.42).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(248, 113, 113, ${(hl.alpha * 0.85).toFixed(3)})`;
+        } else if (hl.severity === 'amber' || hl.severity === 'amber_dim') {
+          const factor = hl.severity === 'amber' ? 0.34 : 0.18;
+          ctx.fillStyle = `rgba(245, 158, 11, ${(hl.alpha * factor).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(251, 191, 36, ${(hl.alpha * 0.72).toFixed(3)})`;
+        } else {
+          ctx.fillStyle = `rgba(56, 189, 248, ${(hl.alpha * 0.14).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(56, 189, 248, ${(hl.alpha * 0.42).toFixed(3)})`;
+        }
+        ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+        ctx.strokeRect(tx + 0.5, ty + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
       }
-      ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-      ctx.strokeRect(tx + 0.5, ty + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
+
+      for (const rw of sonar.getRevealedWorkers()) {
+        const strokeColor = rw.panicked
+          ? `rgba(248, 113, 113, ${rw.alpha.toFixed(3)})`
+          : `rgba(56, 189, 248, ${rw.alpha.toFixed(3)})`;
+        ctx.strokeStyle = strokeColor;
+        ctx.fillStyle = rw.panicked
+          ? `rgba(239, 68, 68, ${(rw.alpha * 0.26).toFixed(3)})`
+          : `rgba(56, 189, 248, ${(rw.alpha * 0.24).toFixed(3)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(rw.x, rw.y, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(rw.x - 4, rw.y);
+        ctx.lineTo(rw.x + 4, rw.y);
+        ctx.moveTo(rw.x, rw.y - 4);
+        ctx.lineTo(rw.x, rw.y + 4);
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
+
+      for (const wave of sonar.getActiveWaves()) {
+        ctx.strokeStyle = `rgba(56, 189, 248, ${(wave.alpha * 0.85).toFixed(3)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(wave.x, wave.y, wave.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
     }
 
-    for (const rw of sonar.getRevealedWorkers()) {
-      const strokeColor = rw.panicked
-        ? `rgba(248, 113, 113, ${rw.alpha.toFixed(3)})`
-        : `rgba(56, 189, 248, ${rw.alpha.toFixed(3)})`;
-      ctx.strokeStyle = strokeColor;
-      ctx.fillStyle = rw.panicked
-        ? `rgba(239, 68, 68, ${(rw.alpha * 0.26).toFixed(3)})`
-        : `rgba(56, 189, 248, ${(rw.alpha * 0.24).toFixed(3)})`;
-      ctx.lineWidth = 2;
+    // Multi-ring sonar & distress ripple rings
+    for (const r of this.rippleRings) {
+      if (r.delay > 0) continue;
+      ctx.strokeStyle = `rgba(${r.color}, ${(r.alpha * 0.85).toFixed(3)})`;
+      ctx.lineWidth = r.lineWidth;
       ctx.beginPath();
-      ctx.arc(rw.x, rw.y, 10, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.arc(r.x, r.y, r.radius, 0, Math.PI * 2);
       ctx.stroke();
-
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(rw.x - 4, rw.y);
-      ctx.lineTo(rw.x + 4, rw.y);
-      ctx.moveTo(rw.x, rw.y - 4);
-      ctx.lineTo(rw.x, rw.y + 4);
-      ctx.stroke();
-      ctx.lineWidth = 1;
     }
-
-    for (const wave of sonar.getActiveWaves()) {
-      ctx.strokeStyle = `rgba(56, 189, 248, ${(wave.alpha * 0.85).toFixed(3)})`;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(wave.x, wave.y, wave.radius, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.lineWidth = 1;
-    }
+    ctx.lineWidth = 1;
   }
 
   _renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime }) {
@@ -1169,7 +1592,7 @@ export class GameRenderer {
       this._renderModalBox(
         ctx,
         '#34d399',
-        'ALL 12 SECTORS CLEARED',
+        'ALL 12 SECTORS EVACUATED',
         `FINAL SCORE: ${hud.score}   ·   BEST: ${hud.bestScore}`,
         'PRESS [ENTER] OR CLICK TO RETURN TO TITLE'
       );
@@ -1237,9 +1660,12 @@ export class GameRenderer {
       return;
     }
 
-    const shakeMag = hazards ? hazards.cameraShake || 0 : 0;
-    const shakeX = shakeMag > 0.01 ? Math.sin(simTime * 59) * shakeMag * 6 : 0;
-    const shakeY = shakeMag > 0.01 ? Math.cos(simTime * 71) * shakeMag * 6 : 0;
+    let shakeX = this.shakeOffset.x;
+    let shakeY = this.shakeOffset.y;
+    if (shakeX === 0 && shakeY === 0 && hazards && hazards.cameraShake > 0.01) {
+      shakeX = Math.sin(simTime * 59) * hazards.cameraShake * 5;
+      shakeY = Math.cos(simTime * 71) * hazards.cameraShake * 5;
+    }
 
     ctx.save();
     if (shakeX !== 0 || shakeY !== 0) {
@@ -1249,7 +1675,7 @@ export class GameRenderer {
     // Layer 1: Textured bedrock strata & subterranean tile art
     this._renderFloorAndWalls(ctx, tileMap, simTime);
 
-    // Layer 2: Ambient & hazard dust motes, canisters, boulders, waving miners, articulated rescuer
+    // Layer 2: Ambient & hazard dust motes, canisters, boulders, rubble explosions, miners, rescuer
     this._renderEntities(ctx, { player, workers, hazards, oxygen, hud, alpha, simTime });
 
     // Layer 3: Dynamic headlamp raycast visibility & offscreen darkness masking
@@ -1307,8 +1733,9 @@ export class GameRenderer {
       ctx.fillRect(0, 0, this.width, this.height);
     }
 
-    // Layer 4: Sonar through-wall silhouettes & unstable stress highlights (above darkness!)
+    // Layer 4: Spark bursts & sonar ripple rings / silhouettes / stress highlights above darkness
     if (isGameplay) {
+      this._renderPostLightEffects(ctx);
       this._renderSonarThroughDarkness(ctx, sonar);
     }
 
