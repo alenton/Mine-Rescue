@@ -1585,7 +1585,7 @@ export class GameRenderer {
     ctx.fillRect(x + 1, y, 6, 4);
   }
 
-  _renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime, workers = null, hazards = null }) {
+  _renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime, workers = null, hazards = null, muted = false }) {
     const isPlayable = hud.mode === GAME_STATES.PLAYING || hud.mode === GAME_STATES.STAGE_SHIFT_WARNING;
     if (isPlayable && inputSnapshot && inputSnapshot.mouse && inputSnapshot.mouse.inside) {
       const mx = Math.round(inputSnapshot.mouse.x);
@@ -1731,10 +1731,11 @@ export class GameRenderer {
     ctx.textAlign = 'right';
     ctx.font = '11px "Cascadia Mono", Consolas, monospace';
     ctx.fillStyle = hud.alerts?.allRescued ? '#34d399' : '#64748b';
+    const muteTag = muted ? '[M] MUTED' : '[M] AUDIO';
     ctx.fillText(
       hud.alerts?.allRescued
-        ? 'ALL MINERS ACCOUNTED — REACH EXTRACTION LIFT  |  [P] PAUSE  [R] RESET'
-        : '[WASD] MOVE  [E] RESCUE/BRACE  [P] PAUSE  [R] RESET',
+        ? `ALL MINERS ACCOUNTED — LIFT  |  ${muteTag}  [P] PAUSE  [R] RESET`
+        : `[WASD] MOVE  [E] RESCUE/BRACE  ${muteTag}  [P] PAUSE  [R] RESET`,
       this.width - 18,
       botY
     );
@@ -1857,6 +1858,7 @@ export class GameRenderer {
       sonar = null,
       hud = null,
       inputSnapshot = null,
+      muted = false,
     } = {}
   ) {
     if (!ctx) {
@@ -1947,7 +1949,7 @@ export class GameRenderer {
 
     // Layer 5: Diegetic top/bottom HUD bars & screen overlays
     if (hud) {
-      this._renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime, workers, hazards });
+      this._renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime, workers, hazards, muted });
     }
   }
 }

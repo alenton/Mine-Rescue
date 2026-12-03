@@ -15,6 +15,7 @@ import { HazardManager } from './engine/hazards.js';
 import { OxygenPressureSystem } from './engine/oxygen.js';
 import { SonarSystem } from './engine/sonar.js';
 import { GameRenderer } from './render/renderer.js';
+import { MineAudioSynth } from './audio/synth.js';
 
 export const LOGICAL_WIDTH = GRID_PIXEL_WIDTH;
 export const LOGICAL_HEIGHT = GRID_PIXEL_HEIGHT;
@@ -36,9 +37,10 @@ const DEFAULT_BINDINGS = Object.freeze({
   restart: Object.freeze(['KeyR']),
   pause: Object.freeze(['KeyP', 'Escape']),
   confirm: Object.freeze(['Enter']),
+  mute: Object.freeze(['KeyM']),
 });
 
-const EDGE_ACTIONS = Object.freeze(['sonar', 'extract', 'restart', 'pause', 'confirm']);
+const EDGE_ACTIONS = Object.freeze(['sonar', 'extract', 'restart', 'pause', 'confirm', 'mute']);
 
 const PREVENT_DEFAULT_CODES = new Set([
   'Space',
@@ -310,6 +312,7 @@ export class InputController {
     const restartPressed = this.queuedActions.has('restart');
     const pausePressed = this.queuedActions.has('pause');
     const confirmPressed = this.queuedActions.has('confirm');
+    const mutePressed = this.queuedActions.has('mute');
 
     this.queuedActions.clear();
 
@@ -336,6 +339,7 @@ export class InputController {
       restartPressed,
       pausePressed,
       confirmPressed,
+      mutePressed,
       mouse: mouseSnapshot,
     };
   }
@@ -548,6 +552,7 @@ export function createGameRuntime({
   documentObj = typeof document !== 'undefined' ? document : null,
   initialMode = GAME_STATES.TITLE,
   createOffscreenCanvas = undefined,
+  audioContextFactory = undefined,
 } = {}) {
   if (!canvas) {
     throw new Error('Mine Rescue runtime requires a valid <canvas> element.');
@@ -567,6 +572,9 @@ export function createGameRuntime({
   const hazards = new HazardManager();
   const oxygen = new OxygenPressureSystem();
   const sonar = new SonarSystem();
+  const synth = new MineAudioSynth(
+    audioContextFactory ? { audioContextFactory } : {}
+  );
   const renderer = new GameRenderer(
     createOffscreenCanvas ? { createOffscreenCanvas } : {}
   );
@@ -590,6 +598,19 @@ export function createGameRuntime({
 
   applyCanvasScale();
 
+  const unlockAudioGesture = () => {
+    synth.unlock();
+    if (fsm.isGameplayState()) {
+      synth.startAmbientDrone();
+    }
+  };
+  if (windowObj && typeof windowObj.addEventListener === 'function') {
+    windowObj.addEventListener('keydown', unlockAudioGesture);
+  }
+  if (canvas && typeof canvas.addEventListener === 'function') {
+    canvas.addEventListener('mousedown', unlockAudioGesture);
+  }
+
   const resetActorPose = () => {
     tileMap.reset();
     workers.reset();
@@ -601,14 +622,21 @@ export function createGameRuntime({
     player.reset(LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5, 0);
     actorState.sonarPulse = 0;
     actorState.extractFlash = 0;
+    synth.setPaused(false);
+    synth.setAmbientIntensity(0);
   };
 
   const handleFixedUpdate = (dt) => {
     const tickInput = input.consumeTickInput();
+    if (tickInput.mutePressed) {
+      synth.toggleMute();
+    }
     const advanceTriggered = tickInput.confirmPressed || tickInput.mouse.leftPressed;
 
     if (fsm.mode === GAME_STATES.TITLE) {
+      synth.stopAmbientDrone();
       if (advanceTriggered || tickInput.sonarPressed) {
+        synth.unlock();
         fsm.startNewGame(1);
       }
       fsm.tick(dt);
@@ -617,14 +645,17 @@ export function createGameRuntime({
 
     if (fsm.mode === GAME_STATES.LEVEL_BRIEFING) {
       if (advanceTriggered || tickInput.sonarPressed) {
+        synth.unlock();
         resetActorPose();
         fsm.startPlay();
+        synth.startAmbientDrone();
       }
       fsm.tick(dt);
       return;
     }
 
     if (fsm.mode === GAME_STATES.LEVEL_COMPLETE) {
+      synth.stopAmbientDrone();
       if (advanceTriggered || tickInput.sonarPressed) {
         resetActorPose();
         fsm.advanceToNextLevel();
@@ -634,10 +665,12 @@ export function createGameRuntime({
     }
 
     if (fsm.mode === GAME_STATES.GAME_OVER) {
+      synth.stopAmbientDrone();
       if (tickInput.restartPressed) {
         resetActorPose();
         actorState.restartCount += 1;
         fsm.retryLevel(null, { skipBriefing: true });
+        synth.startAmbientDrone();
       } else if (advanceTriggered) {
         resetActorPose();
         actorState.restartCount += 1;
@@ -649,6 +682,7 @@ export function createGameRuntime({
     }
 
     if (fsm.mode === GAME_STATES.VICTORY) {
+      synth.stopAmbientDrone();
       if (advanceTriggered || tickInput.sonarPressed) {
         resetActorPose();
         fsm.returnToTitle();
@@ -662,24 +696,36 @@ export function createGameRuntime({
       resetActorPose();
       actorState.restartCount += 1;
       fsm.retryLevel(null, { skipBriefing: true });
+      synth.startAmbientDrone();
       return;
     }
 
     if (tickInput.pausePressed) {
-      fsm.togglePause();
+      const nextPaused = fsm.togglePause();
+      synth.setPaused(nextPaused);
     }
 
     if (fsm.paused) {
       return;
     }
 
+    synth.startAmbientDrone();
+
     const stepResult = fsm.tick(dt);
+    if (stepResult.countdownTick !== null) {
+      synth.playCountdownTick({
+        remainingSeconds: stepResult.countdownTick,
+        critical: stepResult.countdownTick <= 10,
+      });
+    }
     if (stepResult.expired) {
       if (stepResult.totalCollapse) {
         hazards.triggerTotalCollapse(tileMap, player);
         renderer.emitCollapseExplosion(player.x, player.y, 18);
         renderer.triggerDirectionalShake(0.86, 0.5, 1.0, 0.45);
+        synth.playGameOver({ reason: fsm.getHudState().failureReason });
       }
+      synth.stopAmbientDrone();
       return;
     }
 
@@ -700,6 +746,7 @@ export function createGameRuntime({
       });
       if (pingResult.triggered) {
         actorState.sonarPulse = 1;
+        synth.playSonarPing({ excessive: Boolean(pingResult.vibrationResult?.excessive) });
       }
     } else if (actorState.sonarPulse > 0) {
       actorState.sonarPulse = Math.max(0, actorState.sonarPulse - dt * 1.6);
@@ -718,17 +765,50 @@ export function createGameRuntime({
     if (workerEvents.tethered.length > 0) {
       const shifted = hazards.notifyWorkerRescue('pickup', tileMap);
       hazardEvents.bulkheadShifts.push(...shifted);
+      synth.playRescueChime({ kind: 'pickup' });
     }
     if (workerEvents.stabilized.length > 0) {
       const shifted = hazards.notifyWorkerRescue('stabilized', tileMap);
       hazardEvents.bulkheadShifts.push(...shifted);
+      synth.playRescueChime({ kind: 'stabilized' });
     }
     if (workerEvents.extracted.length > 0) {
       const shifted = hazards.notifyWorkerRescue('extracted', tileMap);
       hazardEvents.bulkheadShifts.push(...shifted);
+      synth.playRescueChime({ kind: 'extracted' });
     }
     const oxygenEvents = oxygen.update(dt, { player, tileMap, fsm, hazards });
+    if (oxygenEvents.collected.length > 0) {
+      synth.playRescueChime({ kind: 'canister' });
+    }
     sonar.update(dt, { tileMap });
+
+    for (const creak of hazardEvents.creaks) {
+      synth.playRockCrackle({ intensity: creak.intensity, volume: creak.volumeHint });
+    }
+    if (hazardEvents.collapses.length > 0 || hazardEvents.tectonicShifts.length > 0) {
+      synth.playCaveInRumble({ intensity: 1.0 });
+    } else if (hazardEvents.boulderImpacts.length > 0) {
+      synth.playCaveInRumble({ intensity: 0.55 });
+    }
+    for (const bw of hazardEvents.bulkheadWarnings) {
+      synth.playBulkheadShift({ warningOnly: true });
+    }
+    for (const bs of hazardEvents.bulkheadShifts) {
+      synth.playBulkheadShift({ warningOnly: false });
+    }
+    for (const beacon of workerEvents.beacons) {
+      synth.playDistressBeep({ panicked: beacon.panicked, volume: beacon.volumeHint });
+    }
+    if (fsm.mode === GAME_STATES.LEVEL_COMPLETE) {
+      synth.playRescueChime({ kind: 'extracted' });
+      synth.stopAmbientDrone();
+    } else if (fsm.mode === GAME_STATES.GAME_OVER) {
+      synth.playGameOver({ reason: fsm.getHudState().failureReason });
+      synth.stopAmbientDrone();
+    } else {
+      synth.setAmbientIntensity(Math.max(oxygenEvents.pressureLevel, hazardEvents.cameraShake));
+    }
 
     renderer.processStepEvents(dt, {
       hazardEvents,
@@ -753,6 +833,7 @@ export function createGameRuntime({
             color: '52, 211, 153',
             lineWidth: 1.6,
           });
+          synth.playBulkheadShift({ warningOnly: true });
         }
       }
     } else if (actorState.extractFlash > 0) {
@@ -772,6 +853,7 @@ export function createGameRuntime({
       sonar,
       hud: fsm.getHudState(),
       inputSnapshot: input.peekState(),
+      muted: synth.isMuted(),
     });
   };
 
@@ -819,6 +901,7 @@ export function createGameRuntime({
     hazards,
     oxygen,
     sonar,
+    synth,
     renderer,
     getState: () => {
       const hud = fsm.getHudState();
@@ -829,6 +912,7 @@ export function createGameRuntime({
         probeY: playerSnap.y,
         facingAngle: playerSnap.facingAngle,
         player: playerSnap,
+        muted: synth.isMuted(),
         mode: hud.mode,
         paused: hud.paused,
         hud,
@@ -837,8 +921,13 @@ export function createGameRuntime({
     destroy: () => {
       loop.stop();
       input.detach();
+      synth.destroy();
       if (windowObj && typeof windowObj.removeEventListener === 'function') {
         windowObj.removeEventListener('resize', onResize);
+        windowObj.removeEventListener('keydown', unlockAudioGesture);
+      }
+      if (canvas && typeof canvas.removeEventListener === 'function') {
+        canvas.removeEventListener('mousedown', unlockAudioGesture);
       }
       if (dprMediaQuery && typeof dprMediaQuery.removeEventListener === 'function') {
         dprMediaQuery.removeEventListener('change', onDprChange);
