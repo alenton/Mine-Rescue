@@ -7,9 +7,12 @@ import {
   GRID_COLS,
   GRID_ROWS,
   TILE_SIZE,
+  TILE_TYPES,
   GRID_PIXEL_WIDTH,
   GRID_PIXEL_HEIGHT,
+  TileMap,
 } from './engine/tilemap.js';
+import { PlayerRescuer } from './engine/player.js';
 
 export const LOGICAL_WIDTH = GRID_PIXEL_WIDTH;
 export const LOGICAL_HEIGHT = GRID_PIXEL_HEIGHT;
@@ -545,9 +548,24 @@ function formatClock(seconds) {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
 }
 
-function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot) {
+function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMap) {
   ctx.fillStyle = '#05080d';
   ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+  if (tileMap) {
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        if (tileMap.isSolid(col, row)) {
+          const tx = col * TILE_SIZE;
+          const ty = row * TILE_SIZE;
+          ctx.fillStyle = '#111824';
+          ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+          ctx.strokeStyle = '#1e293b';
+          ctx.strokeRect(tx + 0.5, ty + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
+        }
+      }
+    }
+  }
 
   ctx.strokeStyle = 'rgba(56, 189, 248, 0.05)';
   ctx.lineWidth = 1;
@@ -567,29 +585,28 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot) {
   const isPlayable = hud.mode === GAME_STATES.PLAYING || hud.mode === GAME_STATES.STAGE_SHIFT_WARNING;
 
   if (isPlayable) {
+    const px = actor.renderX;
+    const py = actor.renderY;
+
     if (actor.sonarPulse > 0) {
       const progress = 1 - actor.sonarPulse;
       const radius = 18 + progress * 210;
       ctx.strokeStyle = `rgba(56, 189, 248, ${(actor.sonarPulse * 0.75).toFixed(3)})`;
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(actor.probeX, actor.probeY, radius, 0, Math.PI * 2);
+      ctx.arc(px, py, radius, 0, Math.PI * 2);
       ctx.stroke();
     }
 
     if (actor.extractFlash > 0) {
       ctx.strokeStyle = `rgba(52, 211, 153, ${(actor.extractFlash * 0.85).toFixed(3)})`;
       ctx.lineWidth = 2;
-      ctx.strokeRect(actor.probeX - 18, actor.probeY - 18, 36, 36);
+      ctx.strokeRect(px - 18, py - 18, 36, 36);
     }
 
-    const aimAngle = inputSnapshot.mouse.hasMoved
-      ? Math.atan2(inputSnapshot.mouse.y - actor.probeY, inputSnapshot.mouse.x - actor.probeX)
-      : actor.facingAngle;
-
     ctx.save();
-    ctx.translate(actor.probeX, actor.probeY);
-    ctx.rotate(aimAngle);
+    ctx.translate(px, py);
+    ctx.rotate(actor.aimAngle);
     const coneGrad = ctx.createRadialGradient(0, 0, 6, 0, 0, 170);
     coneGrad.addColorStop(0, 'rgba(245, 158, 11, 0.28)');
     coneGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
@@ -603,16 +620,16 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot) {
 
     ctx.fillStyle = '#f59e0b';
     ctx.beginPath();
-    ctx.arc(actor.probeX, actor.probeY, 8, 0, Math.PI * 2);
+    ctx.arc(px, py, actor.radius, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.strokeStyle = '#fde68a';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(actor.probeX, actor.probeY);
+    ctx.moveTo(px, py);
     ctx.lineTo(
-      actor.probeX + Math.cos(aimAngle) * 16,
-      actor.probeY + Math.sin(aimAngle) * 16
+      px + Math.cos(actor.aimAngle) * (actor.radius + 7),
+      py + Math.sin(actor.aimAngle) * (actor.radius + 7)
     );
     ctx.stroke();
   }
@@ -776,14 +793,16 @@ export function createGameRuntime({
   input.attach(windowObj, canvas, documentObj);
 
   const fsm = new GameStateMachine({ initialMode });
+  const tileMap = TileMap.createBlank(TILE_TYPES.EMPTY, true);
+  const player = new PlayerRescuer({
+    x: LOGICAL_WIDTH * 0.5,
+    y: LOGICAL_HEIGHT * 0.5,
+  });
 
   const actorState = {
     dpr: 1,
     restartCount: 0,
     activeSimTicks: 0,
-    probeX: LOGICAL_WIDTH * 0.5,
-    probeY: LOGICAL_HEIGHT * 0.5,
-    facingAngle: 0,
     sonarPulse: 0,
     extractFlash: 0,
   };
@@ -796,9 +815,8 @@ export function createGameRuntime({
   applyCanvasScale();
 
   const resetActorPose = () => {
-    actorState.probeX = LOGICAL_WIDTH * 0.5;
-    actorState.probeY = LOGICAL_HEIGHT * 0.5;
-    actorState.facingAngle = 0;
+    tileMap.reset();
+    player.reset(LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5, 0);
     actorState.sonarPulse = 0;
     actorState.extractFlash = 0;
   };
@@ -882,21 +900,7 @@ export function createGameRuntime({
     }
 
     actorState.activeSimTicks += 1;
-
-    const moveSpeed = 190;
-    if (tickInput.move.moving) {
-      actorState.probeX = clamp(
-        actorState.probeX + tickInput.move.x * moveSpeed * dt,
-        24,
-        LOGICAL_WIDTH - 24
-      );
-      actorState.probeY = clamp(
-        actorState.probeY + tickInput.move.y * moveSpeed * dt,
-        24,
-        LOGICAL_HEIGHT - 24
-      );
-      actorState.facingAngle = Math.atan2(tickInput.move.y, tickInput.move.x);
-    }
+    player.update(dt, tickInput, tileMap);
 
     if (tickInput.sonarPressed && fsm.triggerSonar()) {
       actorState.sonarPulse = 1;
@@ -912,7 +916,15 @@ export function createGameRuntime({
   };
 
   const handleRender = (renderMeta) => {
-    renderShellTelemetry(ctx, actorState, fsm.getHudState(), renderMeta, input.peekState());
+    const pos = player.getRenderPosition(renderMeta.alpha);
+    const renderActor = {
+      ...actorState,
+      renderX: pos.x,
+      renderY: pos.y,
+      radius: player.radius,
+      aimAngle: player.aimAngle,
+    };
+    renderShellTelemetry(ctx, renderActor, fsm.getHudState(), renderMeta, input.peekState(), tileMap);
   };
 
   const loop = new FixedTimestepLoop({
@@ -953,10 +965,17 @@ export function createGameRuntime({
     loop,
     input,
     fsm,
+    player,
+    tileMap,
     getState: () => {
       const hud = fsm.getHudState();
+      const playerSnap = player.getSnapshot();
       return {
         ...actorState,
+        probeX: playerSnap.x,
+        probeY: playerSnap.y,
+        facingAngle: playerSnap.facingAngle,
+        player: playerSnap,
         mode: hud.mode,
         paused: hud.paused,
         hud,
