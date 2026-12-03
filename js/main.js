@@ -3,9 +3,16 @@ import {
   FAILURE_REASONS,
   GameStateMachine,
 } from './engine/state.js';
+import {
+  GRID_COLS,
+  GRID_ROWS,
+  TILE_SIZE,
+  GRID_PIXEL_WIDTH,
+  GRID_PIXEL_HEIGHT,
+} from './engine/tilemap.js';
 
-export const LOGICAL_WIDTH = 960;
-export const LOGICAL_HEIGHT = 640;
+export const LOGICAL_WIDTH = GRID_PIXEL_WIDTH;
+export const LOGICAL_HEIGHT = GRID_PIXEL_HEIGHT;
 export const FIXED_HZ = 60;
 export const FIXED_DT = 1 / FIXED_HZ;
 export const MAX_FRAME_DT = 0.1;
@@ -545,11 +552,13 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot) {
   ctx.strokeStyle = 'rgba(56, 189, 248, 0.05)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  for (let x = 0; x <= LOGICAL_WIDTH; x += 32) {
+  for (let col = 0; col <= GRID_COLS; col++) {
+    const x = col * TILE_SIZE;
     ctx.moveTo(x + 0.5, 0);
     ctx.lineTo(x + 0.5, LOGICAL_HEIGHT);
   }
-  for (let y = 0; y <= LOGICAL_HEIGHT; y += 32) {
+  for (let row = 0; row <= GRID_ROWS; row++) {
+    const y = row * TILE_SIZE;
     ctx.moveTo(0, y + 0.5);
     ctx.lineTo(LOGICAL_WIDTH, y + 0.5);
   }
