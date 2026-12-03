@@ -1,5 +1,5 @@
 import { TILE_TYPES, TILE_SIZE, GRID_PIXEL_WIDTH, GRID_PIXEL_HEIGHT } from './tilemap.js';
-import { FAILURE_REASONS } from './state.js';
+import { GAME_STATES, FAILURE_REASONS } from './state.js';
 import {
   getTilesWithinRadius,
   checkHazardOverlaps,
@@ -13,7 +13,14 @@ export const STRESS_PROXIMITY_RADIUS = 46;
 export const SONAR_STRESS_RADIUS = 240;
 export const DEFAULT_COLLAPSE_INTEGRITY_DAMAGE = 10;
 
+export const BULKHEAD_MODES = Object.freeze({
+  INTERVAL: 'interval',
+  ON_RESCUE: 'on_rescue',
+  BOTH: 'both',
+});
+
 const BOULDER_GRAVITY = 680;
+const DEFAULT_GATE_SLIDE_SPEED = 4.2;
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -24,9 +31,24 @@ function deterministicHash(seed) {
   return x - Math.floor(x);
 }
 
+function normalizeCellList(list = [], defaultIntoTile = null) {
+  if (!Array.isArray(list)) {
+    return [];
+  }
+  return list
+    .filter((item) => item && Number.isInteger(item.col) && Number.isInteger(item.row))
+    .map((item) => ({
+      col: item.col,
+      row: item.row,
+      intoTile: Number.isInteger(item.intoTile) ? item.intoTile : defaultIntoTile,
+      initialStress: typeof item.initialStress === 'number' ? clamp(item.initialStress, 0, 0.95) : 0,
+    }));
+}
+
 /**
  * Manages unstable tunnel stress accumulation, visual/audio telegraphing (0.5-0.99),
- * lethal cave-in collapses at 1.0 stress, falling boulder physics, and dust motes.
+ * lethal cave-ins at 1.0 stress, falling boulder physics, hydraulic bulkheads /
+ * sliding rock walls, and countdown-driven tectonic stage shifts.
  */
 export class HazardManager {
   constructor({
@@ -34,6 +56,8 @@ export class HazardManager {
     collapseDamage = DEFAULT_COLLAPSE_INTEGRITY_DAMAGE,
     boulderCount = 2,
     maxParticles = 240,
+    bulkheads = [],
+    tectonicShifts = null,
   } = {}) {
     this.stressMultiplier = stressMultiplier;
     this.collapseDamage = collapseDamage;
@@ -48,6 +72,16 @@ export class HazardManager {
     this._nextBoulderId = 1;
     this._cellTimers = new Map();
     this._pendingCollapses = [];
+
+    this._bulkheadConfigs = [];
+    this._bulkheads = [];
+    this._tectonicConfig = null;
+    this._tectonicTimer = 0;
+    this._tectonicIndex = 0;
+    this._tectonicShiftsExecuted = 0;
+    this._activeTectonicWarning = null;
+
+    this.configure({ bulkheads, tectonicShifts });
   }
 
   configure(options = {}) {
@@ -60,9 +94,88 @@ export class HazardManager {
     if (Number.isInteger(options.boulderCount) && options.boulderCount > 0) {
       this.boulderCount = options.boulderCount;
     }
+
+    if (Array.isArray(options.bulkheads)) {
+      this._bulkheadConfigs = options.bulkheads.map((cfg, idx) => ({
+        id: cfg.id || `bulkhead-${idx + 1}`,
+        channel: typeof cfg.channel === 'string' && cfg.channel ? cfg.channel : null,
+        mode: cfg.mode || BULKHEAD_MODES.INTERVAL,
+        interval: Math.max(1.0, typeof cfg.interval === 'number' ? cfg.interval : 6.0),
+        telegraphDuration: clamp(
+          typeof cfg.telegraphDuration === 'number' ? cfg.telegraphDuration : 1.35,
+          0.3,
+          4.0
+        ),
+        phaseOffset: typeof cfg.phaseOffset === 'number' ? Math.max(0, cfg.phaseOffset) : 0,
+        initialOpen: Boolean(cfg.initialOpen),
+        slideSpeed: typeof cfg.slideSpeed === 'number' && cfg.slideSpeed > 0
+          ? cfg.slideSpeed
+          : DEFAULT_GATE_SLIDE_SPEED,
+        shiftOn: cfg.shiftOn || 'any', // 'pickup' | 'stabilized' | 'extracted' | 'any'
+        cells: Array.isArray(cfg.cells) ? normalizeCellList(cfg.cells) : null,
+        wallSwap: cfg.wallSwap
+          ? {
+              openAsWallCells: normalizeCellList(cfg.wallSwap.openAsWallCells, TILE_TYPES.WALL),
+              closeAsWallCells: normalizeCellList(cfg.wallSwap.closeAsWallCells, TILE_TYPES.WALL),
+            }
+          : null,
+      }));
+      this._initBulkheads();
+    }
+
+    if (options.tectonicShifts !== undefined) {
+      const tc = options.tectonicShifts;
+      if (!tc || tc.enabled === false || !Array.isArray(tc.events) || tc.events.length === 0) {
+        this._tectonicConfig = null;
+        this._tectonicTimer = 0;
+        this._tectonicIndex = 0;
+        this._tectonicShiftsExecuted = 0;
+        this._activeTectonicWarning = null;
+      } else {
+        this._tectonicConfig = {
+          enabled: true,
+          period: Math.max(3.0, typeof tc.period === 'number' ? tc.period : 18.0),
+          firstDelay: typeof tc.firstDelay === 'number' ? Math.max(1.0, tc.firstDelay) : null,
+          warningDuration: clamp(
+            typeof tc.warningDuration === 'number' ? tc.warningDuration : 2.8,
+            0.8,
+            6.0
+          ),
+          maxShifts: Number.isInteger(tc.maxShifts) && tc.maxShifts > 0 ? tc.maxShifts : null,
+          events: tc.events.map((evt, idx) => ({
+            id: evt.id || `shift-${idx + 1}`,
+            description:
+              typeof evt.description === 'string' && evt.description
+                ? evt.description
+                : 'TECTONIC FAULT SHIFT IMMINENT',
+            closeCells: normalizeCellList(evt.closeCells, TILE_TYPES.WALL),
+            openCells: normalizeCellList(evt.openCells, TILE_TYPES.UNSTABLE),
+            crackCells: normalizeCellList(evt.crackCells, TILE_TYPES.EMPTY),
+          })),
+        };
+        this._tectonicTimer =
+          this._tectonicConfig.firstDelay !== null
+            ? this._tectonicConfig.firstDelay
+            : this._tectonicConfig.period;
+        this._tectonicIndex = 0;
+        this._tectonicShiftsExecuted = 0;
+        this._activeTectonicWarning = null;
+      }
+    }
   }
 
-  reset() {
+  _initBulkheads() {
+    this._bulkheads = this._bulkheadConfigs.map((cfg) => ({
+      ...cfg,
+      isOpen: cfg.initialOpen,
+      timer: cfg.interval - (cfg.phaseOffset % cfg.interval),
+      warningActive: false,
+      initializedCells: false,
+      resolvedCells: cfg.cells ? cfg.cells.map((c) => ({ ...c })) : [],
+    }));
+  }
+
+  reset(tileMap = null) {
     this.boulders = [];
     this.dustMotes = [];
     this.collapsedTiles = [];
@@ -71,6 +184,27 @@ export class HazardManager {
     this._nextBoulderId = 1;
     this._cellTimers.clear();
     this._pendingCollapses = [];
+    this._activeTectonicWarning = null;
+    this._tectonicIndex = 0;
+    this._tectonicShiftsExecuted = 0;
+
+    if (this._tectonicConfig) {
+      this._tectonicTimer =
+        this._tectonicConfig.firstDelay !== null
+          ? this._tectonicConfig.firstDelay
+          : this._tectonicConfig.period;
+    } else {
+      this._tectonicTimer = 0;
+    }
+
+    this._initBulkheads();
+    if (tileMap) {
+      this._syncBulkheadsToTileMap(tileMap);
+    }
+  }
+
+  hasActiveTectonicWarning() {
+    return this._activeTectonicWarning !== null;
   }
 
   _getCellRuntime(cell) {
@@ -95,7 +229,9 @@ export class HazardManager {
     const seed = this.dustMotes.length * 1.73 + x * 0.13 + y * 0.29;
     const rx = (deterministicHash(seed) - 0.5) * (burst ? 24 : 22);
     const ry = (deterministicHash(seed + 3.1) - 0.5) * (burst ? 24 : 18);
-    const maxLife = burst ? 0.55 + deterministicHash(seed + 5.7) * 0.45 : 0.45 + deterministicHash(seed + 5.7) * 0.4;
+    const maxLife = burst
+      ? 0.55 + deterministicHash(seed + 5.7) * 0.45
+      : 0.45 + deterministicHash(seed + 5.7) * 0.4;
 
     this.dustMotes.push({
       x: clamp(x + rx, 0, GRID_PIXEL_WIDTH),
@@ -160,7 +296,7 @@ export class HazardManager {
 
   /**
    * Emits acoustic shock stress when sonar is used; rapid consecutive pings ("excessive sonar")
-   * multiply stress drastically on unstable ceilings and cracked weak walls.
+   * multiply stress on unstable ceilings and cracked weak walls.
    */
   notifySonarPing(originX, originY, tileMap, { radius = SONAR_STRESS_RADIUS } = {}) {
     if (!tileMap) {
@@ -224,6 +360,318 @@ export class HazardManager {
     return count;
   }
 
+  _syncBulkheadsToTileMap(tileMap) {
+    if (!tileMap) return;
+
+    for (const bh of this._bulkheads) {
+      if (!bh.initializedCells) {
+        if (bh.resolvedCells.length === 0 && bh.channel) {
+          for (const cell of tileMap.cells) {
+            if (cell.type === TILE_TYPES.GATE && cell.gateChannel === bh.channel) {
+              bh.resolvedCells.push({ col: cell.col, row: cell.row });
+            }
+          }
+        }
+        bh.initializedCells = true;
+      }
+      this._applyBulkheadStateToMap(bh, tileMap, true);
+    }
+  }
+
+  _applyBulkheadStateToMap(bh, tileMap, immediate = false) {
+    if (!tileMap) return;
+
+    for (const coord of bh.resolvedCells) {
+      const cell = tileMap.getCell(coord.col, coord.row);
+      if (!cell) continue;
+      if (cell.type === TILE_TYPES.GATE) {
+        tileMap.setGateOpen(coord.col, coord.row, bh.isOpen, immediate);
+      } else if (cell.baseType === TILE_TYPES.WALL || cell.type === TILE_TYPES.WALL || cell.type === TILE_TYPES.EMPTY) {
+        // Sliding rock wall tile mode
+        const nextType = bh.isOpen ? TILE_TYPES.EMPTY : TILE_TYPES.WALL;
+        cell.type = nextType;
+        tileMap.tiles[cell.index] = nextType;
+      }
+      cell.telegraphIntensity = 0;
+    }
+
+    if (bh.wallSwap) {
+      for (const c of bh.wallSwap.openAsWallCells) {
+        const cell = tileMap.getCell(c.col, c.row);
+        if (!cell) continue;
+        const nextType = bh.isOpen ? TILE_TYPES.WALL : TILE_TYPES.EMPTY;
+        cell.type = nextType;
+        tileMap.tiles[cell.index] = nextType;
+        if (!immediate) {
+          const pos = tileMap.tileToWorldCenter(c.col, c.row);
+          for (let p = 0; p < 5; p++) this._spawnDustMote(pos.x, pos.y, { burst: true });
+        }
+      }
+      for (const c of bh.wallSwap.closeAsWallCells) {
+        const cell = tileMap.getCell(c.col, c.row);
+        if (!cell) continue;
+        const nextType = bh.isOpen ? TILE_TYPES.EMPTY : TILE_TYPES.WALL;
+        cell.type = nextType;
+        tileMap.tiles[cell.index] = nextType;
+        if (!immediate) {
+          const pos = tileMap.tileToWorldCenter(c.col, c.row);
+          for (let p = 0; p < 5; p++) this._spawnDustMote(pos.x, pos.y, { burst: true });
+        }
+      }
+    }
+  }
+
+  _toggleBulkhead(bh, tileMap, events = null) {
+    bh.isOpen = !bh.isOpen;
+    bh.warningActive = false;
+    this._applyBulkheadStateToMap(bh, tileMap, false);
+
+    const affectedCoords = [
+      ...bh.resolvedCells,
+      ...(bh.wallSwap ? [...bh.wallSwap.openAsWallCells, ...bh.wallSwap.closeAsWallCells] : []),
+    ];
+
+    for (const coord of affectedCoords) {
+      const center = tileMap.tileToWorldCenter(coord.col, coord.row);
+      for (let p = 0; p < 4; p++) {
+        this._spawnDustMote(center.x, center.y, { burst: true });
+      }
+    }
+
+    this.cameraShake = Math.max(this.cameraShake, 0.22);
+
+    const payload = {
+      id: bh.id,
+      channel: bh.channel,
+      isOpen: bh.isOpen,
+      cells: affectedCoords.map((c) => ({ ...c })),
+    };
+    if (events) {
+      events.bulkheadShifts.push(payload);
+    }
+    return payload;
+  }
+
+  /**
+   * Immediately shifts bulkheads / sliding rock walls configured for rescue events
+   * (e.g. closing an entry path and forcing an alternate extraction route).
+   */
+  notifyWorkerRescue(rescueKind = 'pickup', tileMap = null) {
+    if (tileMap) {
+      this._syncBulkheadsToTileMap(tileMap);
+    }
+
+    const shifted = [];
+    for (const bh of this._bulkheads) {
+      if (bh.mode !== BULKHEAD_MODES.ON_RESCUE && bh.mode !== BULKHEAD_MODES.BOTH) {
+        continue;
+      }
+      if (bh.shiftOn !== 'any' && bh.shiftOn !== rescueKind) {
+        continue;
+      }
+      if (tileMap) {
+        shifted.push(this._toggleBulkhead(bh, tileMap, null));
+      } else {
+        bh.isOpen = !bh.isOpen;
+        shifted.push({ id: bh.id, channel: bh.channel, isOpen: bh.isOpen, cells: [] });
+      }
+    }
+    return shifted;
+  }
+
+  _updateBulkheads(dt, tileMap, events) {
+    if (!tileMap || this._bulkheads.length === 0) {
+      return;
+    }
+
+    this._syncBulkheadsToTileMap(tileMap);
+
+    for (const bh of this._bulkheads) {
+      // Smooth gateProgress animation on TILE_TYPES.GATE cells
+      for (const coord of bh.resolvedCells) {
+        const cell = tileMap.getCell(coord.col, coord.row);
+        if (!cell || cell.type !== TILE_TYPES.GATE) continue;
+        const target = cell.gateOpen ? 1 : 0;
+        if (cell.gateProgress < target) {
+          cell.gateProgress = Math.min(target, cell.gateProgress + bh.slideSpeed * dt);
+        } else if (cell.gateProgress > target) {
+          cell.gateProgress = Math.max(target, cell.gateProgress - bh.slideSpeed * dt);
+        }
+      }
+
+      if (bh.mode !== BULKHEAD_MODES.INTERVAL && bh.mode !== BULKHEAD_MODES.BOTH) {
+        continue;
+      }
+
+      bh.timer -= dt;
+
+      if (bh.timer <= bh.telegraphDuration && bh.timer > 0) {
+        const intensity = clamp(1 - bh.timer / bh.telegraphDuration, 0.15, 1);
+        for (const coord of bh.resolvedCells) {
+          const cell = tileMap.getCell(coord.col, coord.row);
+          if (cell) {
+            cell.telegraphIntensity = Math.max(cell.telegraphIntensity, intensity);
+          }
+        }
+        if (!bh.warningActive) {
+          bh.warningActive = true;
+          events.bulkheadWarnings.push({
+            id: bh.id,
+            channel: bh.channel,
+            nextOpen: !bh.isOpen,
+            countdown: bh.timer,
+          });
+        }
+      }
+
+      if (bh.timer <= 0) {
+        bh.timer += bh.interval;
+        this._toggleBulkhead(bh, tileMap, events);
+      }
+    }
+  }
+
+  _markTectonicShiftTelegraphs(spec, tileMap, intensity) {
+    if (!tileMap || !spec) return;
+    for (const c of spec.closeCells) {
+      const cell = tileMap.getCell(c.col, c.row);
+      if (cell) {
+        cell.shiftTarget = 'closing';
+        cell.telegraphIntensity = Math.max(cell.telegraphIntensity, intensity);
+      }
+    }
+    for (const c of spec.openCells) {
+      const cell = tileMap.getCell(c.col, c.row);
+      if (cell) {
+        cell.shiftTarget = 'opening';
+        cell.telegraphIntensity = Math.max(cell.telegraphIntensity, intensity);
+      }
+    }
+  }
+
+  _executeTectonicShift(spec, tileMap, fsm, events) {
+    const closed = [];
+    const opened = [];
+
+    if (tileMap && spec) {
+      for (const c of spec.closeCells) {
+        const cell = tileMap.getCell(c.col, c.row);
+        if (!cell) continue;
+        const targetTile = Number.isInteger(c.intoTile) ? c.intoTile : TILE_TYPES.WALL;
+        tileMap.setTile(c.col, c.row, targetTile);
+        const newCell = tileMap.getCell(c.col, c.row);
+        if (newCell) {
+          newCell.collapsed = targetTile === TILE_TYPES.WALL || targetTile === TILE_TYPES.UNSTABLE;
+          newCell.rubble = targetTile === TILE_TYPES.WALL;
+          newCell.shiftTarget = null;
+          newCell.telegraphIntensity = 0;
+        }
+        const center = tileMap.tileToWorldCenter(c.col, c.row);
+        for (let p = 0; p < 8; p++) this._spawnDustMote(center.x, center.y, { burst: true });
+        closed.push({ col: c.col, row: c.row, x: center.x, y: center.y });
+      }
+
+      for (const c of spec.openCells) {
+        const cell = tileMap.getCell(c.col, c.row);
+        if (!cell) continue;
+        const targetTile = Number.isInteger(c.intoTile) ? c.intoTile : TILE_TYPES.UNSTABLE;
+        tileMap.setTile(c.col, c.row, targetTile, { stress: c.initialStress || 0.25 });
+        const newCell = tileMap.getCell(c.col, c.row);
+        if (newCell) {
+          newCell.shiftTarget = null;
+          newCell.telegraphIntensity = 0;
+        }
+        const center = tileMap.tileToWorldCenter(c.col, c.row);
+        for (let p = 0; p < 8; p++) this._spawnDustMote(center.x, center.y, { burst: true });
+        opened.push({ col: c.col, row: c.row, x: center.x, y: center.y, type: targetTile });
+      }
+
+      for (const c of spec.crackCells || []) {
+        const cell = tileMap.getCell(c.col, c.row);
+        if (cell && cell.type === TILE_TYPES.WEAK_WALL && !cell.collapsed) {
+          tileMap.shatterWeakWall(c.col, c.row);
+        }
+      }
+    }
+
+    this.cameraShake = Math.max(this.cameraShake, 0.72);
+    this._tectonicShiftsExecuted += 1;
+
+    if (fsm && fsm.mode === GAME_STATES.STAGE_SHIFT_WARNING) {
+      fsm.resolveStageShift();
+    }
+
+    events.tectonicShifts.push({
+      id: spec ? spec.id : 'shift',
+      description: spec ? spec.description : '',
+      shiftNumber: this._tectonicShiftsExecuted,
+      closed,
+      opened,
+    });
+  }
+
+  _updateTectonicShifts(dt, tileMap, fsm, events) {
+    const tc = this._tectonicConfig;
+    if (!tc || !tc.enabled || tc.events.length === 0) {
+      return;
+    }
+
+    if (this._activeTectonicWarning) {
+      const w = this._activeTectonicWarning;
+      w.remaining = Math.max(0, w.remaining - dt);
+      const progress = clamp(1 - w.remaining / w.duration, 0.2, 1);
+
+      this._markTectonicShiftTelegraphs(w.spec, tileMap, progress);
+      this.cameraShake = Math.max(this.cameraShake, 0.14 + progress * 0.18);
+
+      if (tileMap && Math.floor((w.remaining + dt) * 8) !== Math.floor(w.remaining * 8)) {
+        for (const c of [...w.spec.closeCells, ...w.spec.openCells]) {
+          const center = tileMap.tileToWorldCenter(c.col, c.row);
+          this._spawnDustMote(center.x, center.y, { burst: false });
+        }
+      }
+
+      if (w.remaining <= 0) {
+        const completedSpec = w.spec;
+        this._activeTectonicWarning = null;
+        this._tectonicTimer = tc.period;
+        this._executeTectonicShift(completedSpec, tileMap, fsm, events);
+      }
+      return;
+    }
+
+    if (tc.maxShifts !== null && this._tectonicShiftsExecuted >= tc.maxShifts) {
+      return;
+    }
+
+    this._tectonicTimer -= dt;
+    if (this._tectonicTimer <= 0) {
+      const spec = tc.events[this._tectonicIndex % tc.events.length];
+      this._tectonicIndex += 1;
+      this._activeTectonicWarning = {
+        spec,
+        remaining: tc.warningDuration,
+        duration: tc.warningDuration,
+      };
+      this._markTectonicShiftTelegraphs(spec, tileMap, 0.25);
+
+      if (fsm && fsm.mode === GAME_STATES.PLAYING) {
+        fsm.triggerStageShiftWarning({
+          duration: tc.warningDuration,
+          description: spec.description,
+        });
+      }
+
+      events.tectonicWarnings.push({
+        id: spec.id,
+        description: spec.description,
+        countdown: tc.warningDuration,
+        closeCells: spec.closeCells,
+        openCells: spec.openCells,
+      });
+    }
+  }
+
   _spawnCaveInBoulders(cell, tileMap) {
     const center = tileMap.tileToWorldCenter(cell.col, cell.row);
     const count = Math.max(1, this.boulderCount);
@@ -271,7 +719,6 @@ export class HazardManager {
       tileMap.shatterWeakWall(cell.col, cell.row);
     } else {
       tileMap.collapseUnstable(cell.col, cell.row);
-      // Convert unstable tile into impassable rubble (tile = 1) while preserving rubble/baseType markers
       cell.type = TILE_TYPES.WALL;
       cell.rubble = true;
       cell.telegraphIntensity = 0;
@@ -282,7 +729,6 @@ export class HazardManager {
     this._spawnCaveInBoulders(cell, tileMap);
     this.cameraShake = Math.max(this.cameraShake, 0.55);
 
-    // Damage nearby support pillars; destroyed pillars cascade stress to neighboring unstable tiles
     for (let r = cell.row - 1; r <= cell.row + 1; r++) {
       for (let c = cell.col - 1; c <= cell.col + 1; c++) {
         const neighbor = tileMap.getCell(c, r);
@@ -311,7 +757,7 @@ export class HazardManager {
     }
   }
 
-  _updateBoulders(dt, tileMap, events) {
+  _updateBoulders(dt, events) {
     const alive = [];
 
     for (const b of this.boulders) {
@@ -325,7 +771,6 @@ export class HazardManager {
         b.x = clamp(b.x + b.vx * dt, b.radius, GRID_PIXEL_WIDTH - b.radius);
         b.y = clamp(b.y + b.vy * dt, b.radius, GRID_PIXEL_HEIGHT - b.radius);
 
-        // Boulder becomes lethal as it plunges into shaft height
         if (b.z <= 18) {
           b.lethal = true;
         }
@@ -348,7 +793,6 @@ export class HazardManager {
         b.vy *= Math.max(0, 1 - dt * 6);
         b.life -= dt;
         if (b.life <= 0.32) {
-          // Settled rubble loses active lethal velocity after initial slam window
           b.lethal = false;
         }
         if (b.life <= 0) {
@@ -386,6 +830,10 @@ export class HazardManager {
       creaks: [],
       collapses: [],
       boulderImpacts: [],
+      bulkheadWarnings: [],
+      bulkheadShifts: [],
+      tectonicWarnings: [],
+      tectonicShifts: [],
       playerHit: false,
       crushed: false,
       cameraShake: 0,
@@ -399,12 +847,10 @@ export class HazardManager {
     this.cameraShake = Math.max(0, this.cameraShake - dt * 1.4);
 
     if (tileMap) {
-      // Clear per-tick touch markers
       for (const meta of this._cellTimers.values()) {
         meta.touchedRecently = false;
       }
 
-      // 1. Player proximity & sprint vibration stress under/near unstable ceilings
       if (player) {
         const speed = Math.hypot(player.vx || 0, player.vy || 0);
         const speedRatio = clamp(speed / 185, 0, 1.25);
@@ -433,7 +879,6 @@ export class HazardManager {
         }
       }
 
-      // 2. Process telegraphing (0.5..0.99), gradual sub-threshold settling, and collapses at 1.0
       for (const cell of tileMap.cells) {
         if (cell.collapsed) {
           continue;
@@ -444,7 +889,6 @@ export class HazardManager {
 
         const meta = this._getCellRuntime(cell);
 
-        // Light vibration below 0.5 settles slowly when undisturbed; >= 0.5 hairline cracks persist
         if (!meta.touchedRecently && cell.stress > 0) {
           const floor = meta.fractured ? STRESS_TELEGRAPH_THRESHOLD : 0;
           if (cell.stress > floor) {
@@ -465,14 +909,12 @@ export class HazardManager {
 
           const center = tileMap.tileToWorldCenter(cell.col, cell.row);
 
-          // Dust motes trickle faster as stress approaches 1.0
           meta.dustAccum += (2.5 + intensity * 14) * dt;
           while (meta.dustAccum >= 1) {
             meta.dustAccum -= 1;
             this._spawnDustMote(center.x, center.y, { burst: false });
           }
 
-          // Creaking audio cue on adaptive cooldown
           meta.creakCooldown = Math.max(0, meta.creakCooldown - dt);
           if (meta.creakCooldown <= 0) {
             meta.creakCooldown = 1.85 - intensity * 1.25;
@@ -492,7 +934,6 @@ export class HazardManager {
         }
       }
 
-      // Execute all collapses triggered this tick (including sonar-queued ones)
       if (this._pendingCollapses.length > 0) {
         const queue = this._pendingCollapses;
         this._pendingCollapses = [];
@@ -500,10 +941,13 @@ export class HazardManager {
           this._collapseCell(cell, tileMap, fsm, events);
         }
       }
+
+      // Dynamic geometry updates: hydraulic bulkheads & tectonic shift events
+      this._updateBulkheads(dt, tileMap, events);
+      this._updateTectonicShifts(dt, tileMap, fsm, events);
     }
 
-    // 3. Falling boulder physics & lethal collision checks
-    this._updateBoulders(dt, tileMap, events);
+    this._updateBoulders(dt, events);
     this._updateDustMotes(dt);
 
     if (player && (!fsm || fsm.isGameplayState())) {
@@ -518,7 +962,7 @@ export class HazardManager {
         if (crush.crushed) {
           events.crushed = true;
           if (fsm) {
-            fsm.triggerGameOver(FAILURE_REASONS.COLLAPSED, 'Buried in collapsed tunnel rubble');
+            fsm.triggerGameOver(FAILURE_REASONS.COLLAPSED, 'Buried in shifting subterranean geometry');
           }
         } else {
           const safePos = resolveSolidTileCollisions(player.x, player.y, player.radius || 10, tileMap);
@@ -540,6 +984,32 @@ export class HazardManager {
     return this.dustMotes;
   }
 
+  getBulkheadStates() {
+    return this._bulkheads.map((bh) => ({
+      id: bh.id,
+      channel: bh.channel,
+      mode: bh.mode,
+      isOpen: bh.isOpen,
+      timer: bh.timer,
+      warningActive: bh.warningActive,
+      cells: bh.resolvedCells.map((c) => ({ ...c })),
+    }));
+  }
+
+  getTectonicStatus() {
+    if (!this._tectonicConfig) {
+      return null;
+    }
+    return {
+      enabled: true,
+      nextCountdown: this._tectonicTimer,
+      warningActive: Boolean(this._activeTectonicWarning),
+      warningRemaining: this._activeTectonicWarning ? this._activeTectonicWarning.remaining : 0,
+      shiftsExecuted: this._tectonicShiftsExecuted,
+      description: this._activeTectonicWarning ? this._activeTectonicWarning.spec.description : '',
+    };
+  }
+
   getSnapshot() {
     return {
       boulders: this.boulders.map((b) => ({ ...b })),
@@ -547,6 +1017,8 @@ export class HazardManager {
       collapsedCount: this.collapsedTiles.length,
       sonarFatigue: this.sonarFatigue,
       cameraShake: this.cameraShake,
+      bulkheads: this.getBulkheadStates(),
+      tectonic: this.getTectonicStatus(),
     };
   }
 }

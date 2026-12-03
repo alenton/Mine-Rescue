@@ -561,10 +561,14 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMa
         const tx = col * TILE_SIZE;
         const ty = row * TILE_SIZE;
         if (tileMap.isSolid(col, row)) {
-          ctx.fillStyle = cell && cell.rubble ? '#29221d' : '#111824';
+          ctx.fillStyle = cell && cell.rubble ? '#29221d' : cell && cell.type === TILE_TYPES.GATE ? '#334155' : '#111824';
           ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-          ctx.strokeStyle = cell && cell.rubble ? '#574333' : '#1e293b';
+          ctx.strokeStyle = cell && cell.rubble ? '#574333' : cell && cell.type === TILE_TYPES.GATE ? '#64748b' : '#1e293b';
           ctx.strokeRect(tx + 0.5, ty + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
+        } else if (cell && cell.shiftTarget) {
+          const color = cell.shiftTarget === 'closing' ? '239, 68, 68' : '56, 189, 248';
+          ctx.fillStyle = `rgba(${color}, ${(0.14 + cell.telegraphIntensity * 0.3).toFixed(3)})`;
+          ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
         } else if (cell && cell.type === TILE_TYPES.UNSTABLE && cell.telegraphIntensity > 0) {
           ctx.fillStyle = `rgba(245, 158, 11, ${(0.12 + cell.telegraphIntensity * 0.28).toFixed(3)})`;
           ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
@@ -896,7 +900,7 @@ export function createGameRuntime({
 
   const resetActorPose = () => {
     tileMap.reset();
-    hazards.reset();
+    hazards.reset(tileMap);
     player.reset(LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5, 0);
     actorState.sonarPulse = 0;
     actorState.extractFlash = 0;
@@ -976,7 +980,7 @@ export function createGameRuntime({
       return;
     }
 
-    if (stepResult.shiftReady) {
+    if (stepResult.shiftReady && !hazards.hasActiveTectonicWarning()) {
       fsm.resolveStageShift();
     }
 
