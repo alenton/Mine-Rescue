@@ -14,8 +14,10 @@ import {
 } from './engine/tilemap.js';
 import { PlayerRescuer } from './engine/player.js';
 import { computeHeadlampVisibility } from './engine/collision.js';
+import { WorkerManager } from './engine/workers.js';
 import { HazardManager } from './engine/hazards.js';
 import { OxygenPressureSystem } from './engine/oxygen.js';
+import { SonarSystem } from './engine/sonar.js';
 
 export const LOGICAL_WIDTH = GRID_PIXEL_WIDTH;
 export const LOGICAL_HEIGHT = GRID_PIXEL_HEIGHT;
@@ -551,7 +553,7 @@ function formatClock(seconds) {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
 }
 
-function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMap, hazards, oxygen) {
+function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMap, hazards, oxygen, sonar) {
   ctx.fillStyle = '#05080d';
   ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
@@ -599,7 +601,43 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMa
     const px = actor.renderX;
     const py = actor.renderY;
 
-    if (actor.sonarPulse > 0) {
+    if (sonar) {
+      for (const hl of sonar.getHighlightedTiles()) {
+        if (hl.severity === 'red') {
+          ctx.fillStyle = `rgba(239, 68, 68, ${(hl.alpha * 0.45).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(248, 113, 113, ${(hl.alpha * 0.85).toFixed(3)})`;
+        } else if (hl.severity === 'amber' || hl.severity === 'amber_dim') {
+          const factor = hl.severity === 'amber' ? 0.38 : 0.2;
+          ctx.fillStyle = `rgba(245, 158, 11, ${(hl.alpha * factor).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(251, 191, 36, ${(hl.alpha * 0.75).toFixed(3)})`;
+        } else {
+          ctx.fillStyle = `rgba(56, 189, 248, ${(hl.alpha * 0.18).toFixed(3)})`;
+          ctx.strokeStyle = `rgba(56, 189, 248, ${(hl.alpha * 0.45).toFixed(3)})`;
+        }
+        const hx = hl.col * TILE_SIZE;
+        const hy = hl.row * TILE_SIZE;
+        ctx.fillRect(hx, hy, TILE_SIZE, TILE_SIZE);
+        ctx.strokeRect(hx + 0.5, hy + 0.5, TILE_SIZE - 1, TILE_SIZE - 1);
+      }
+
+      for (const rw of sonar.getRevealedWorkers()) {
+        ctx.strokeStyle = rw.panicked
+          ? `rgba(248, 113, 113, ${rw.alpha.toFixed(3)})`
+          : `rgba(56, 189, 248, ${rw.alpha.toFixed(3)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(rw.x, rw.y, 10, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      for (const wave of sonar.getActiveWaves()) {
+        ctx.strokeStyle = `rgba(56, 189, 248, ${(wave.alpha * 0.75).toFixed(3)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(wave.x, wave.y, wave.radius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else if (actor.sonarPulse > 0) {
       const progress = 1 - actor.sonarPulse;
       const radius = 18 + progress * 210;
       ctx.strokeStyle = `rgba(56, 189, 248, ${(actor.sonarPulse * 0.75).toFixed(3)})`;
@@ -978,8 +1016,10 @@ export function createGameRuntime({
 
   const fsm = new GameStateMachine({ initialMode });
   const tileMap = TileMap.createBlank(TILE_TYPES.EMPTY, true);
+  const workers = new WorkerManager();
   const hazards = new HazardManager();
   const oxygen = new OxygenPressureSystem();
+  const sonar = new SonarSystem();
   const player = new PlayerRescuer({
     x: LOGICAL_WIDTH * 0.5,
     y: LOGICAL_HEIGHT * 0.5,
@@ -1002,8 +1042,10 @@ export function createGameRuntime({
 
   const resetActorPose = () => {
     tileMap.reset();
+    workers.reset();
     hazards.reset(tileMap);
     oxygen.reset();
+    sonar.reset();
     player.reset(LOGICAL_WIDTH * 0.5, LOGICAL_HEIGHT * 0.5, 0);
     actorState.sonarPulse = 0;
     actorState.extractFlash = 0;
@@ -1093,15 +1135,41 @@ export function createGameRuntime({
     actorState.activeSimTicks += 1;
     player.update(dt, tickInput, tileMap);
 
-    if (tickInput.sonarPressed && fsm.triggerSonar()) {
-      actorState.sonarPulse = 1;
-      hazards.notifySonarPing(player.x, player.y, tileMap);
+    if (tickInput.sonarPressed) {
+      const pingResult = sonar.triggerPing(player.x, player.y, {
+        tileMap,
+        workers,
+        hazards,
+        fsm,
+      });
+      if (pingResult.triggered) {
+        actorState.sonarPulse = 1;
+      }
     } else if (actorState.sonarPulse > 0) {
       actorState.sonarPulse = Math.max(0, actorState.sonarPulse - dt * 1.6);
     }
 
-    hazards.update(dt, { player, tileMap, fsm });
+    const hazardEvents = hazards.update(dt, { player, tileMap, fsm });
+    const workerEvents = workers.update(dt, {
+      player,
+      tileMap,
+      tickInput,
+      fsm,
+      hazards: hazards.getActiveHazards(),
+      tremorIntensity: hazardEvents.cameraShake,
+      simTime: loop.simTime,
+    });
+    if (workerEvents.tethered.length > 0) {
+      hazards.notifyWorkerRescue('pickup', tileMap);
+    }
+    if (workerEvents.stabilized.length > 0) {
+      hazards.notifyWorkerRescue('stabilized', tileMap);
+    }
+    if (workerEvents.extracted.length > 0) {
+      hazards.notifyWorkerRescue('extracted', tileMap);
+    }
     oxygen.update(dt, { player, tileMap, fsm, hazards });
+    sonar.update(dt, { tileMap });
 
     if (tickInput.extractPressed) {
       actorState.extractFlash = 1;
@@ -1119,7 +1187,7 @@ export function createGameRuntime({
       radius: player.radius,
       aimAngle: player.aimAngle,
     };
-    renderShellTelemetry(ctx, renderActor, fsm.getHudState(), renderMeta, input.peekState(), tileMap, hazards, oxygen);
+    renderShellTelemetry(ctx, renderActor, fsm.getHudState(), renderMeta, input.peekState(), tileMap, hazards, oxygen, sonar);
   };
 
   const loop = new FixedTimestepLoop({
@@ -1162,8 +1230,10 @@ export function createGameRuntime({
     fsm,
     player,
     tileMap,
+    workers,
     hazards,
     oxygen,
+    sonar,
     getState: () => {
       const hud = fsm.getHudState();
       const playerSnap = player.getSnapshot();

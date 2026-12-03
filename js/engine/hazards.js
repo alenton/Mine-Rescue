@@ -305,8 +305,8 @@ export class HazardManager {
 
     this.sonarFatigue = clamp(this.sonarFatigue + 1.0, 0, 3.5);
     const excessive = this.sonarFatigue > 1.35;
-    const fatigueFactor = excessive ? 1 + (this.sonarFatigue - 1.0) * 0.85 : 0.4;
-    const baseImpulse = 0.16 * fatigueFactor;
+    const fatigueFactor = excessive ? 1 + (this.sonarFatigue - 1.0) * 0.85 : 1.0;
+    const baseImpulse = 0.15 * fatigueFactor;
 
     const nearby = getTilesWithinRadius(
       originX,
@@ -320,7 +320,10 @@ export class HazardManager {
 
     let triggeredCollapses = 0;
     for (const item of nearby) {
-      const falloff = clamp(1 - item.distance / radius, 0.15, 1);
+      const falloff =
+        item.distance <= 96
+          ? 1.0
+          : clamp(1 - (item.distance - 96) / Math.max(1, radius - 96), 0.25, 1.0);
       const impulse = baseImpulse * falloff;
       if (this._applyCellStress(item.cell, impulse, tileMap)) {
         triggeredCollapses += 1;
