@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Mine Rescue — Tactical subterranean navigation and extraction adventure on HTML5 Canvas.">
+  <title>Mine Rescue</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="viewport-shell" aria-label="Mine Rescue Viewport">
+    <section class="cabinet-frame" aria-label="Subterranean Extraction Rig Display">
+      <div class="cabinet-header" aria-hidden="true">
+        <span class="rig-tag">MINE RESCUE // SECTOR G0144</span>
+        <span class="rig-spec">960&times;640 &middot; HIGH-DPI</span>
+      </div>
+
+      <div class="stage-bezel">
+        <span class="corner-bracket corner-tl" aria-hidden="true"></span>
+        <span class="corner-bracket corner-tr" aria-hidden="true"></span>
+        <span class="corner-bracket corner-bl" aria-hidden="true"></span>
+        <span class="corner-bracket corner-br" aria-hidden="true"></span>
+
+        <canvas
+          id="game-canvas"
+          width="960"
+          height="640"
+          data-logical-width="960"
+          data-logical-height="640"
+          role="application"
+          aria-label="Mine Rescue 2D game canvas"
+          tabindex="0"
+        >
+          Your browser does not support HTML5 Canvas, which is required to run Mine Rescue.
+        </canvas>
+      </div>
+
+      <noscript>
+        <p class="noscript-banner" role="alert">
+          JavaScript is required to run Mine Rescue. Please enable JavaScript and reload.
+        </p>
+      </noscript>
+    </section>
+  </main>
+</body>
+</html>
