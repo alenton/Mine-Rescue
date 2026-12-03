@@ -1030,21 +1030,6 @@ export class GameRenderer {
       ctx.fillText('!', pos.x, pos.y - 20);
       ctx.textAlign = 'left';
     }
-
-    if (isTrapped && worker.stabilizeProgress > 0) {
-      ctx.strokeStyle = '#34d399';
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.arc(
-        pos.x,
-        pos.y,
-        worker.radius + 5,
-        -Math.PI * 0.5,
-        -Math.PI * 0.5 + Math.PI * 2 * worker.stabilizeProgress
-      );
-      ctx.stroke();
-      ctx.lineWidth = 1;
-    }
   }
 
   _renderWorldParticles(ctx) {
@@ -1469,7 +1454,138 @@ export class GameRenderer {
     ctx.lineWidth = 1;
   }
 
-  _renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime }) {
+  _renderDiegeticWorldUi(ctx, { player, workers, tileMap, hud, alpha, simTime }) {
+    // 1. Diegetic world-space progress rings & rescue prompts around workers (above darkness!)
+    if (workers) {
+      for (const w of workers.getWorkers()) {
+        if (w.state === WORKER_STATES.LOST || w.state === WORKER_STATES.EXTRACTED) continue;
+        const pos = typeof w.getRenderPosition === 'function' ? w.getRenderPosition(alpha) : w;
+
+        if (w.state === WORKER_STATES.TRAPPED) {
+          const dist = player ? Math.hypot(w.x - player.x, w.y - player.y) : Infinity;
+          const inRange = dist <= w.radius + 38;
+
+          if (w.stabilizeProgress > 0) {
+            const ringR = w.radius + 7;
+            // Background track ring
+            ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+            ctx.lineWidth = 3.5;
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, ringR, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Active glowing stabilization progress arc
+            ctx.strokeStyle = '#34d399';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.arc(
+              pos.x,
+              pos.y,
+              ringR,
+              -Math.PI * 0.5,
+              -Math.PI * 0.5 + Math.PI * 2 * clamp(w.stabilizeProgress, 0, 1)
+            );
+            ctx.stroke();
+            ctx.lineWidth = 1;
+
+            ctx.font = 'bold 9px "Cascadia Mono", Consolas, monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.fillStyle = '#a7f3d0';
+            ctx.fillText(`${Math.round(w.stabilizeProgress * 100)}%`, pos.x, pos.y - ringR - 3);
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+          } else if (inRange) {
+            const pulse = 0.65 + 0.35 * Math.sin(simTime * 7);
+            ctx.strokeStyle = `rgba(56, 189, 248, ${pulse.toFixed(3)})`;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, w.radius + 6, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.lineWidth = 1;
+
+            ctx.font = 'bold 9px "Cascadia Mono", Consolas, monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.fillStyle = '#bae6fd';
+            ctx.fillText(
+              w.rescueMode === 'beacon_stabilize' ? '[E] STABILIZE' : '[E] RESCUE',
+              pos.x,
+              pos.y - w.radius - 8
+            );
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+          }
+        } else if (w.state === WORKER_STATES.FOLLOWING) {
+          // Subtle emerald/cyan tethered escort ring
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y, w.radius + 4, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.lineWidth = 1;
+        }
+      }
+    }
+
+    // 2. Diegetic [E] brace ring on nearby unbraced support pillar
+    if (player && tileMap) {
+      for (const cell of tileMap.findTilesByType(TILE_TYPES.PILLAR)) {
+        if (cell.destroyed || cell.braced) continue;
+        const center = tileMap.tileToWorldCenter(cell.col, cell.row);
+        if (Math.hypot(center.x - player.x, center.y - player.y) <= 48) {
+          ctx.strokeStyle = 'rgba(52, 211, 153, 0.72)';
+          ctx.strokeRect(cell.col * TILE_SIZE + 3.5, cell.row * TILE_SIZE + 3.5, TILE_SIZE - 7, TILE_SIZE - 7);
+          ctx.font = 'bold 9px "Cascadia Mono", Consolas, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.fillStyle = '#6ee7b7';
+          ctx.fillText('[E] BRACE', center.x, cell.row * TILE_SIZE - 1);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          break;
+        }
+      }
+    }
+
+    // 3. Diegetic extraction lift pulse ring when carrying workers or all workers rescued
+    if (tileMap && hud && (hud.carryingCount > 0 || (hud.alerts && hud.alerts.allRescued))) {
+      const pulse = 0.45 + 0.55 * Math.abs(Math.sin(simTime * 4.5));
+      for (const cell of tileMap.findTilesByType(TILE_TYPES.EXTRACTION)) {
+        const center = tileMap.tileToWorldCenter(cell.col, cell.row);
+        ctx.strokeStyle = `rgba(52, 211, 153, ${(0.85 * pulse).toFixed(3)})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, 14 + pulse * 4, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.lineWidth = 1;
+    }
+  }
+
+  _drawWorkerIcon(ctx, x, y, status, simTime) {
+    // Crisp 10x11 hard-hat silhouette icon for HUD worker counter
+    let fill = '#475569';
+    let rim = '#64748b';
+    if (status === 'rescued') {
+      fill = '#10b981';
+      rim = '#6ee7b7';
+    } else if (status === 'carrying') {
+      fill = '#0ea5e9';
+      rim = '#bae6fd';
+    } else if (status === 'trapped') {
+      const pulse = 0.7 + 0.3 * Math.sin(simTime * 4);
+      fill = `rgba(245, 158, 11, ${pulse.toFixed(3)})`;
+      rim = '#fde68a';
+    }
+
+    ctx.fillStyle = fill;
+    ctx.fillRect(x, y + 4, 8, 6);
+    ctx.fillStyle = rim;
+    ctx.fillRect(x + 1, y, 6, 4);
+  }
+
+  _renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime, workers = null, hazards = null }) {
     const isPlayable = hud.mode === GAME_STATES.PLAYING || hud.mode === GAME_STATES.STAGE_SHIFT_WARNING;
     if (isPlayable && inputSnapshot && inputSnapshot.mouse && inputSnapshot.mouse.inside) {
       const mx = Math.round(inputSnapshot.mouse.x);
@@ -1484,73 +1600,160 @@ export class GameRenderer {
       ctx.stroke();
     }
 
-    ctx.fillStyle = 'rgba(7, 10, 16, 0.88)';
-    ctx.fillRect(14, 12, this.width - 28, 44);
+    // --- TOP HUD BAR (sits cleanly inside 32px top border row: y=2..30) ---
+    const crimsonTimer = hud.remainingTime < 15;
+    const crimsonPulse = crimsonTimer ? 0.55 + 0.45 * Math.abs(Math.sin(simTime * 8)) : 0;
+
+    ctx.fillStyle = 'rgba(7, 10, 16, 0.90)';
+    ctx.fillRect(8, 2, this.width - 16, 28);
     ctx.strokeStyle =
-      hud.mode === GAME_STATES.STAGE_SHIFT_WARNING || (hud.alerts && hud.alerts.criticalOxygen)
-        ? '#ef4444'
+      hud.mode === GAME_STATES.STAGE_SHIFT_WARNING || crimsonTimer
+        ? `rgba(239, 68, 68, ${(0.65 + 0.35 * Math.abs(Math.sin(simTime * 8))).toFixed(3)})`
         : '#243042';
-    ctx.strokeRect(14.5, 12.5, this.width - 29, 43);
+    ctx.strokeRect(8.5, 2.5, this.width - 17, 27);
 
-    ctx.font = 'bold 12px "Cascadia Mono", Consolas, monospace';
     ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
+    ctx.textBaseline = 'middle';
 
+    // 1. Level (01/12 - 12/12) & Sector Name
+    const lvlStr = `${String(hud.currentLevelIndex).padStart(2, '0')}/${String(hud.totalLevels).padStart(2, '0')}`;
+    ctx.font = 'bold 12px "Cascadia Mono", Consolas, monospace';
     ctx.fillStyle = '#f59e0b';
-    ctx.fillText(`SEC ${hud.sectorCode} (${hud.currentLevelIndex}/${hud.totalLevels})`, 26, 20);
+    ctx.fillText(`LVL ${lvlStr}`, 18, 16);
 
-    const o2Critical = hud.alerts && hud.alerts.criticalOxygen;
-    ctx.fillStyle = o2Critical ? '#f87171' : '#e2e8f0';
-    ctx.fillText(`O2 ${formatClock(hud.remainingTime)}`, 166, 20);
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(166, 38, 130, 7);
-    ctx.fillStyle = o2Critical ? '#ef4444' : hud.alerts?.lowOxygen ? '#f59e0b' : '#38bdf8';
-    ctx.fillRect(166, 38, Math.round(130 * hud.timeRatio), 7);
-
-    const intCritical = hud.alerts && hud.alerts.criticalIntegrity;
-    ctx.fillStyle = intCritical ? '#f87171' : '#e2e8f0';
-    ctx.fillText(`STRUCT ${Math.round(hud.structuralIntegrity)}%`, 322, 20);
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(322, 38, 120, 7);
-    ctx.fillStyle = intCritical ? '#ef4444' : hud.alerts?.lowIntegrity ? '#f59e0b' : '#34d399';
-    ctx.fillRect(322, 38, Math.round(120 * hud.integrityRatio), 7);
-
-    ctx.fillStyle = hud.alerts?.allRescued ? '#34d399' : '#e2e8f0';
-    ctx.fillText(`MINERS ${hud.rescuedCount}/${hud.totalWorkers}`, 470, 20);
     ctx.font = '11px "Cascadia Mono", Consolas, monospace';
-    ctx.fillStyle = hud.sonarReady ? '#38bdf8' : '#64748b';
-    ctx.fillText(
-      hud.sonarReady ? 'SONAR READY [SPACE]' : `SONAR ${hud.sonarCooldown.toFixed(1)}s`,
-      470,
-      37
-    );
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(`${hud.sectorCode} · ${hud.levelName.toUpperCase()}`, 96, 16);
 
+    // 2. Trapped Workers Rescued (X / Y + icons)
+    const workerList = workers && typeof workers.getWorkers === 'function' ? workers.getWorkers() : [];
+    const totalW = Math.max(hud.totalWorkers || 0, workerList.length);
+    const iconsStartX = 362;
+    const maxIcons = Math.min(totalW, 8);
+    for (let i = 0; i < maxIcons; i++) {
+      let iconStatus = i < hud.rescuedCount ? 'rescued' : i < hud.rescuedCount + hud.carryingCount ? 'carrying' : 'trapped';
+      if (workerList[i]) {
+        const w = workerList[i];
+        if (w.state === WORKER_STATES.EXTRACTED || w.state === WORKER_STATES.STABILIZED) iconStatus = 'rescued';
+        else if (w.state === WORKER_STATES.FOLLOWING) iconStatus = 'carrying';
+        else iconStatus = 'trapped';
+      }
+      this._drawWorkerIcon(ctx, iconsStartX + i * 12, 11, iconStatus, simTime);
+    }
+
+    const countTextX = iconsStartX + maxIcons * 12 + 8;
+    ctx.font = 'bold 12px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = hud.alerts?.allRescued ? '#34d399' : '#e2e8f0';
+    ctx.fillText(`RESCUED ${hud.rescuedCount}/${hud.totalWorkers}`, countTextX, 16);
+
+    // 3. Countdown Timer (pulsing crimson under 15s)
+    const timerBoxX = 636;
+    const timerBoxW = 152;
+    if (crimsonTimer) {
+      ctx.fillStyle = `rgba(185, 28, 28, ${(0.22 + 0.25 * crimsonPulse).toFixed(3)})`;
+      ctx.fillRect(timerBoxX, 4, timerBoxW, 24);
+      ctx.strokeStyle = `rgba(239, 68, 68, ${(0.6 + 0.4 * crimsonPulse).toFixed(3)})`;
+      ctx.strokeRect(timerBoxX + 0.5, 4.5, timerBoxW - 1, 23);
+    }
+
+    ctx.font = 'bold 13px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = crimsonTimer
+      ? `rgba(254, 165, 165, ${(0.65 + 0.35 * crimsonPulse).toFixed(3)})`
+      : hud.remainingTime < 30
+        ? '#f59e0b'
+        : '#38bdf8';
+    ctx.fillText(`O2 ${formatClock(hud.remainingTime)}`, timerBoxX + 8, 16);
+
+    // Mini O2 fill bar inside timer pod
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(timerBoxX + 98, 13, 46, 6);
+    ctx.fillStyle = crimsonTimer ? '#dc2626' : hud.remainingTime < 30 ? '#f59e0b' : '#38bdf8';
+    ctx.fillRect(timerBoxX + 98, 13, Math.round(46 * hud.timeRatio), 6);
+
+    // Score on top-right
     ctx.textAlign = 'right';
     ctx.font = 'bold 12px "Cascadia Mono", Consolas, monospace';
     ctx.fillStyle = '#f8fafc';
-    ctx.fillText(`SCORE ${String(hud.score).padStart(5, '0')}`, this.width - 26, 20);
+    ctx.fillText(`SCORE ${String(hud.score).padStart(5, '0')}`, this.width - 18, 16);
+    ctx.textAlign = 'left';
+
+    // --- BOTTOM HUD BAR (sits cleanly inside 32px bottom border row: y=610..638) ---
+    ctx.fillStyle = 'rgba(7, 10, 16, 0.90)';
+    ctx.fillRect(8, this.height - 30, this.width - 16, 28);
+    ctx.strokeStyle = '#243042';
+    ctx.strokeRect(8.5, this.height - 29.5, this.width - 17, 27);
+
+    const botY = this.height - 16;
+
+    // 4. Sonar Charge Meter
+    const sonarCharge = hud.sonarMaxCooldown > 0
+      ? clamp(1 - hud.sonarCooldown / hud.sonarMaxCooldown, 0, 1)
+      : 1;
+    const sonarHighFatigue = hazards && hazards.sonarFatigue > 1.35;
+    ctx.font = 'bold 11px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = hud.sonarReady ? (sonarHighFatigue ? '#f59e0b' : '#38bdf8') : '#94a3b8';
+    ctx.fillText('SONAR [SPACE]', 18, botY);
+
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(118, this.height - 20, 118, 8);
+    ctx.fillStyle = hud.sonarReady ? (sonarHighFatigue ? '#f59e0b' : '#38bdf8') : '#0284c7';
+    ctx.fillRect(118, this.height - 20, Math.round(118 * sonarCharge), 8);
+    ctx.strokeStyle = '#334155';
+    ctx.strokeRect(118.5, this.height - 19.5, 117, 7);
+
     ctx.font = '11px "Cascadia Mono", Consolas, monospace';
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = hud.sonarReady ? '#bae6fd' : '#64748b';
     ctx.fillText(
-      hud.alerts?.allRescued ? 'RETURN TO EXTRACTION LIFT' : hud.levelName.toUpperCase(),
-      this.width - 26,
-      37
+      hud.sonarReady ? (sonarHighFatigue ? 'HOT' : 'READY') : `${hud.sonarCooldown.toFixed(1)}s`,
+      244,
+      botY
+    );
+
+    // 5. Structural Stability Gauge
+    const intCritical = hud.structuralIntegrity <= 25;
+    const intLow = hud.structuralIntegrity <= 50;
+    ctx.font = 'bold 11px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = intCritical ? '#f87171' : intLow ? '#fbbf24' : '#e2e8f0';
+    ctx.fillText('STABILITY', 322, botY);
+
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(394, this.height - 20, 140, 8);
+    ctx.fillStyle = intCritical ? '#dc2626' : intLow ? '#f59e0b' : '#34d399';
+    ctx.fillRect(394, this.height - 20, Math.round(140 * hud.integrityRatio), 8);
+    ctx.strokeStyle = '#334155';
+    ctx.strokeRect(394.5, this.height - 19.5, 139, 7);
+
+    ctx.font = 'bold 11px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = intCritical ? '#fca5a5' : '#cbd5e1';
+    ctx.fillText(`${Math.round(hud.structuralIntegrity)}%`, 542, botY);
+
+    // Objective & keybinds on bottom-right
+    ctx.textAlign = 'right';
+    ctx.font = '11px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = hud.alerts?.allRescued ? '#34d399' : '#64748b';
+    ctx.fillText(
+      hud.alerts?.allRescued
+        ? 'ALL MINERS ACCOUNTED — REACH EXTRACTION LIFT  |  [P] PAUSE  [R] RESET'
+        : '[WASD] MOVE  [E] RESCUE/BRACE  [P] PAUSE  [R] RESET',
+      this.width - 18,
+      botY
     );
     ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
 
     if (hud.mode === GAME_STATES.STAGE_SHIFT_WARNING) {
       const blink = 0.25 + 0.25 * Math.abs(Math.sin(simTime * 10));
       ctx.fillStyle = `rgba(239, 68, 68, ${blink.toFixed(3)})`;
-      ctx.fillRect(14, 60, this.width - 28, 28);
+      ctx.fillRect(14, 34, this.width - 28, 24);
       ctx.strokeStyle = '#ef4444';
-      ctx.strokeRect(14.5, 60.5, this.width - 29, 27);
+      ctx.strokeRect(14.5, 34.5, this.width - 29, 23);
       ctx.textAlign = 'center';
       ctx.fillStyle = '#fecaca';
       ctx.font = 'bold 12px "Cascadia Mono", Consolas, monospace';
       ctx.fillText(
         `TECTONIC SHIFT WARNING: ${hud.stageShift.description} (${hud.stageShift.countdown.toFixed(1)}s)`,
         this.width * 0.5,
-        68
+        40
       );
       ctx.textAlign = 'left';
     }
@@ -1733,17 +1936,18 @@ export class GameRenderer {
       ctx.fillRect(0, 0, this.width, this.height);
     }
 
-    // Layer 4: Spark bursts & sonar ripple rings / silhouettes / stress highlights above darkness
+    // Layer 4: Spark bursts, sonar silhouettes/ripples, and diegetic world-space rescue UI
     if (isGameplay) {
       this._renderPostLightEffects(ctx);
       this._renderSonarThroughDarkness(ctx, sonar);
+      this._renderDiegeticWorldUi(ctx, { player, workers, tileMap, hud, alpha, simTime });
     }
 
     ctx.restore();
 
-    // Layer 5: Diegetic HUD bar & screen overlays
+    // Layer 5: Diegetic top/bottom HUD bars & screen overlays
     if (hud) {
-      this._renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime });
+      this._renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime, workers, hazards });
     }
   }
 }

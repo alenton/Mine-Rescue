@@ -9,6 +9,7 @@ import {
   TileMap,
 } from './engine/tilemap.js';
 import { PlayerRescuer } from './engine/player.js';
+import { findNearestBraceablePillar } from './engine/collision.js';
 import { WorkerManager } from './engine/workers.js';
 import { HazardManager } from './engine/hazards.js';
 import { OxygenPressureSystem } from './engine/oxygen.js';
@@ -743,6 +744,17 @@ export function createGameRuntime({
 
     if (tickInput.extractPressed) {
       actorState.extractFlash = 1;
+      if (workerEvents.tethered.length === 0 && workerEvents.stabilized.length === 0) {
+        const nearPillar = findNearestBraceablePillar(player, tileMap, 48);
+        if (nearPillar && tileMap.bracePillar(nearPillar.cell.col, nearPillar.cell.row)) {
+          renderer.emitSonarRipple(nearPillar.x, nearPillar.y, {
+            maxRadius: 30,
+            speed: 95,
+            color: '52, 211, 153',
+            lineWidth: 1.6,
+          });
+        }
+      }
     } else if (actorState.extractFlash > 0) {
       actorState.extractFlash = Math.max(0, actorState.extractFlash - dt * 2.5);
     }
