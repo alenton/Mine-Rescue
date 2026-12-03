@@ -13,6 +13,7 @@ import {
   TileMap,
 } from './engine/tilemap.js';
 import { PlayerRescuer } from './engine/player.js';
+import { computeHeadlampVisibility } from './engine/collision.js';
 
 export const LOGICAL_WIDTH = GRID_PIXEL_WIDTH;
 export const LOGICAL_HEIGHT = GRID_PIXEL_HEIGHT;
@@ -604,19 +605,24 @@ function renderShellTelemetry(ctx, actor, hud, renderMeta, inputSnapshot, tileMa
       ctx.strokeRect(px - 18, py - 18, 36, 36);
     }
 
-    ctx.save();
-    ctx.translate(px, py);
-    ctx.rotate(actor.aimAngle);
-    const coneGrad = ctx.createRadialGradient(0, 0, 6, 0, 0, 170);
+    const vis = computeHeadlampVisibility(px, py, actor.aimAngle, tileMap, {
+      fov: 0.76,
+      range: 170,
+      rayCount: 28,
+      ambientRadius: 36,
+    });
+    const coneGrad = ctx.createRadialGradient(px, py, 6, px, py, 170);
     coneGrad.addColorStop(0, 'rgba(245, 158, 11, 0.28)');
     coneGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
     ctx.fillStyle = coneGrad;
     ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, 170, -0.38, 0.38);
+    for (let i = 0; i < vis.conePolygon.length; i++) {
+      const pt = vis.conePolygon[i];
+      if (i === 0) ctx.moveTo(pt.x, pt.y);
+      else ctx.lineTo(pt.x, pt.y);
+    }
     ctx.closePath();
     ctx.fill();
-    ctx.restore();
 
     ctx.fillStyle = '#f59e0b';
     ctx.beginPath();
