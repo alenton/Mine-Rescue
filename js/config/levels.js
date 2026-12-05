@@ -7,6 +7,7 @@ import {
 } from '../engine/tilemap.js';
 import { RESCUE_MODES } from '../engine/workers.js';
 import { BULKHEAD_MODES } from '../engine/hazards.js';
+import { CANISTER_KINDS } from '../engine/oxygen.js';
 
 export const TOTAL_LEVELS = 12;
 
@@ -83,6 +84,25 @@ export function validateLevelConfig(config) {
     }
   }
 
+  for (const c of config.canisters || []) {
+    if (!map.inBounds(c.col, c.row) || map.isSolid(c.col, c.row)) {
+      throw new Error(`Level ${config.id} canister "${c.id || ''}" spawns in solid wall.`);
+    }
+    if (!visited[map.toIndex(c.col, c.row)]) {
+      throw new Error(`Level ${config.id} canister "${c.id || ''}" is unreachable.`);
+    }
+  }
+
+  if (config.tectonicShifts && Array.isArray(config.tectonicShifts.events)) {
+    for (const evt of config.tectonicShifts.events) {
+      for (const cellCoord of [...(evt.closeCells || []), ...(evt.openCells || []), ...(evt.crackCells || [])]) {
+        if (!map.inBounds(cellCoord.col, cellCoord.row)) {
+          throw new Error(`Level ${config.id} shift event "${evt.id}" has out-of-bounds cell.`);
+        }
+      }
+    }
+  }
+
   return true;
 }
 
@@ -156,7 +176,146 @@ const LEVEL_1 = Object.freeze({
 
 validateLevelConfig(LEVEL_1);
 
-export const LEVELS = [LEVEL_1];
+const LEVEL_2 = Object.freeze({
+  id: 2,
+  sectorCode: 'S-02',
+  name: 'Faultline Gate',
+  difficultyLabel: 'ELEVATED',
+  briefingNote:
+    'Timed bulkheads guard the fault. Rescuing a miner triggers a cave-in sealing the entry path—escape via the unstable south loop.',
+  timeLimit: 65,
+  structuralIntegrity: 100,
+  rescueMode: RESCUE_MODES.ESCORT,
+  stabilizeDuration: 0.9,
+  autoProximityPickup: true,
+  stressMultiplier: 0.85,
+  collapseDamage: 12,
+  boulderCount: 3,
+  playerSpawn: Object.freeze({ col: 4, row: 9, facingAngle: 0 }),
+  workers: Object.freeze([
+    Object.freeze({ id: 'L2-W1', name: 'Miner Orin', col: 24, row: 4 }),
+    Object.freeze({ id: 'L2-W2', name: 'Miner Lyra', col: 24, row: 15 }),
+  ]),
+  canisters: Object.freeze([
+    Object.freeze({
+      id: 'L2-C1',
+      col: 13,
+      row: 2,
+      kind: CANISTER_KINDS.OXYGEN_STABILIZER,
+      timeBonus: 10,
+      integrityBonus: 10,
+      stressRelief: 0.3,
+    }),
+  ]),
+  bulkheads: Object.freeze([
+    Object.freeze({
+      id: 'L2-BH-A',
+      channel: 'A',
+      mode: BULKHEAD_MODES.INTERVAL,
+      interval: 4.8,
+      telegraphDuration: 1.35,
+      phaseOffset: 0,
+      initialOpen: true,
+      cells: Object.freeze([
+        Object.freeze({ col: 11, row: 9 }),
+        Object.freeze({ col: 11, row: 10 }),
+      ]),
+    }),
+    Object.freeze({
+      id: 'L2-BH-B',
+      channel: 'B',
+      mode: BULKHEAD_MODES.INTERVAL,
+      interval: 5.2,
+      telegraphDuration: 1.4,
+      phaseOffset: 2.2,
+      initialOpen: false,
+      cells: Object.freeze([
+        Object.freeze({ col: 16, row: 15 }),
+        Object.freeze({ col: 16, row: 16 }),
+      ]),
+    }),
+  ]),
+  tectonicShifts: Object.freeze({
+    enabled: true,
+    trigger: 'on_rescue',
+    shiftOn: 'pickup',
+    minRescues: 1,
+    warningDuration: 1.8,
+    maxShifts: 1,
+    events: Object.freeze([
+      Object.freeze({
+        id: 'L2-POST-RESCUE-SHIFT',
+        description: 'FAULTLINE COLLAPSE — ENTRY SEALED, SOUTH LOOP BREACHED',
+        closeCells: Object.freeze([
+          Object.freeze({ col: 8, row: 9, intoTile: TILE_TYPES.WALL }),
+          Object.freeze({ col: 8, row: 10, intoTile: TILE_TYPES.WALL }),
+          Object.freeze({ col: 9, row: 9, intoTile: TILE_TYPES.WALL }),
+          Object.freeze({ col: 9, row: 10, intoTile: TILE_TYPES.WALL }),
+        ]),
+        openCells: Object.freeze([
+          Object.freeze({ col: 8, row: 15, intoTile: TILE_TYPES.UNSTABLE, initialStress: 0.52 }),
+          Object.freeze({ col: 8, row: 16, intoTile: TILE_TYPES.UNSTABLE, initialStress: 0.34 }),
+          Object.freeze({ col: 9, row: 15, intoTile: TILE_TYPES.UNSTABLE, initialStress: 0.52 }),
+          Object.freeze({ col: 9, row: 16, intoTile: TILE_TYPES.UNSTABLE, initialStress: 0.34 }),
+        ]),
+      }),
+    ]),
+  }),
+  cellOverrides: Object.freeze({
+    '11,9': Object.freeze({ gateChannel: 'A', gateOpen: true }),
+    '11,10': Object.freeze({ gateChannel: 'A', gateOpen: true }),
+    '16,15': Object.freeze({ gateChannel: 'B', gateOpen: false }),
+    '16,16': Object.freeze({ gateChannel: 'B', gateOpen: false }),
+    '14,2': Object.freeze({ stress: 0.52 }),
+    '15,2': Object.freeze({ stress: 0.56 }),
+    '16,2': Object.freeze({ stress: 0.52 }),
+    '19,3': Object.freeze({ stress: 0.50 }),
+    '20,3': Object.freeze({ stress: 0.54 }),
+    '21,3': Object.freeze({ stress: 0.50 }),
+    '18,9': Object.freeze({ stress: 0.52 }),
+    '19,9': Object.freeze({ stress: 0.56 }),
+    '20,9': Object.freeze({ stress: 0.52 }),
+    '18,10': Object.freeze({ stress: 0.36 }),
+    '19,10': Object.freeze({ stress: 0.40 }),
+    '20,10': Object.freeze({ stress: 0.36 }),
+    '11,15': Object.freeze({ stress: 0.51 }),
+    '12,15': Object.freeze({ stress: 0.55 }),
+    '13,15': Object.freeze({ stress: 0.51 }),
+    '11,16': Object.freeze({ stress: 0.30 }),
+    '12,16': Object.freeze({ stress: 0.34 }),
+    '13,16': Object.freeze({ stress: 0.30 }),
+    '19,15': Object.freeze({ stress: 0.50 }),
+    '20,15': Object.freeze({ stress: 0.54 }),
+    '19,16': Object.freeze({ stress: 0.32 }),
+    '20,16': Object.freeze({ stress: 0.35 }),
+  }),
+  layout: Object.freeze([
+    '##############################', // 00: Top border (HUD)
+    '#.......#########............#', // 01: Upper east drift; ceiling over O2 canister spur
+    '#..P....#####.~~~............#', // 02: Emergency Canister (13, 2) behind unstable ceiling (14..16, 2)
+    '#.......#########..~~~.......#', // 03: Unstable ceiling ridge (19..21, 3) above NE vault
+    '#.......####....P............#', // 04: Support Pillar (16, 4) & Miner Orin (24, 4)
+    '#.......####.................#', // 05: NE Vault lower lane
+    '#....P..###########..#####...#', // 06: NE doorway (19..20, 6..7) & East Flank (26..28, 6..7)
+    '#.......###########..#####...#', // 07:
+    '#.......####.................#', // 08: Safe upper flank of Central East Hub
+    '#EE........G......~~~........#', // 09: Lift (1..2); Spawn (4,9); Entry (8..9,9); Bulkhead A (11,9); Unstable (18..20,9)
+    '#EE........G......~~~........#', // 10: Lift (1..2); Entry (8..9,10); Bulkhead A (11,10); Unstable (18..20,10)
+    '#.......####.................#', // 11: Safe lower flank of Central East Hub
+    '#....P..###############......#', // 12: Divider separating Central Hub from South Loop; East Flank (23..28)
+    '#.......###############......#', // 13:
+    '#.......######P########......#', // 14: Support Pillar (14, 14) overlooking South Unstable Loop
+    '#.......##.~~~..G..~~........#', // 15: Post-rescue breach (8..9,15); Unstable (11..13,15 & 19..20,15); Bulkhead B (16,15); Miner Lyra (24,15)
+    '#.......##.~~~..G..~~........#', // 16: Post-rescue breach (8..9,16); Unstable (11..13,16 & 19..20,16); Bulkhead B (16,16)
+    '#.......###############......#', // 17: Solid southern sill below Bulkhead B (prevents bypass)
+    '#.......###############......#', // 18:
+    '##############################', // 19: Bottom border (HUD)
+  ]),
+});
+
+validateLevelConfig(LEVEL_2);
+
+export const LEVELS = [LEVEL_1, LEVEL_2];
 
 export function hasLevelConfig(levelIndex) {
   return LEVELS.some((lvl) => lvl.id === levelIndex);

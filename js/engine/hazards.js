@@ -79,6 +79,7 @@ export class HazardManager {
     this._tectonicTimer = 0;
     this._tectonicIndex = 0;
     this._tectonicShiftsExecuted = 0;
+    this._rescueTriggerCount = 0;
     this._activeTectonicWarning = null;
 
     this.configure({ bulkheads, tectonicShifts });
@@ -130,10 +131,15 @@ export class HazardManager {
         this._tectonicTimer = 0;
         this._tectonicIndex = 0;
         this._tectonicShiftsExecuted = 0;
+        this._rescueTriggerCount = 0;
         this._activeTectonicWarning = null;
       } else {
+        const triggerMode = tc.trigger === 'on_rescue' ? 'on_rescue' : 'timer';
         this._tectonicConfig = {
           enabled: true,
+          trigger: triggerMode,
+          shiftOn: tc.shiftOn || 'pickup',
+          minRescues: Number.isInteger(tc.minRescues) && tc.minRescues > 0 ? tc.minRescues : 1,
           period: Math.max(3.0, typeof tc.period === 'number' ? tc.period : 18.0),
           firstDelay: typeof tc.firstDelay === 'number' ? Math.max(1.0, tc.firstDelay) : null,
           warningDuration: clamp(
@@ -154,11 +160,14 @@ export class HazardManager {
           })),
         };
         this._tectonicTimer =
-          this._tectonicConfig.firstDelay !== null
-            ? this._tectonicConfig.firstDelay
-            : this._tectonicConfig.period;
+          triggerMode === 'on_rescue'
+            ? 0
+            : (this._tectonicConfig.firstDelay !== null
+                ? this._tectonicConfig.firstDelay
+                : this._tectonicConfig.period);
         this._tectonicIndex = 0;
         this._tectonicShiftsExecuted = 0;
+        this._rescueTriggerCount = 0;
         this._activeTectonicWarning = null;
       }
     }
@@ -187,8 +196,9 @@ export class HazardManager {
     this._activeTectonicWarning = null;
     this._tectonicIndex = 0;
     this._tectonicShiftsExecuted = 0;
+    this._rescueTriggerCount = 0;
 
-    if (this._tectonicConfig) {
+    if (this._tectonicConfig && this._tectonicConfig.trigger !== 'on_rescue') {
       this._tectonicTimer =
         this._tectonicConfig.firstDelay !== null
           ? this._tectonicConfig.firstDelay
@@ -503,9 +513,9 @@ export class HazardManager {
 
   /**
    * Immediately shifts bulkheads / sliding rock walls configured for rescue events
-   * (e.g. closing an entry path and forcing an alternate extraction route).
+   * and triggers post-rescue tectonic fault shifts when configured with `trigger: 'on_rescue'`.
    */
-  notifyWorkerRescue(rescueKind = 'pickup', tileMap = null) {
+  notifyWorkerRescue(rescueKind = 'pickup', tileMap = null, { fsm = null, events = null, count = 1 } = {}) {
     if (tileMap) {
       this._syncBulkheadsToTileMap(tileMap);
     }
@@ -525,6 +535,22 @@ export class HazardManager {
         shifted.push({ id: bh.id, channel: bh.channel, isOpen: bh.isOpen, cells: [] });
       }
     }
+
+    const tc = this._tectonicConfig;
+    if (
+      tc &&
+      tc.enabled &&
+      tc.trigger === 'on_rescue' &&
+      (tc.shiftOn === 'any' || tc.shiftOn === rescueKind) &&
+      !this._activeTectonicWarning &&
+      (tc.maxShifts === null || this._tectonicShiftsExecuted < tc.maxShifts)
+    ) {
+      this._rescueTriggerCount += Math.max(1, count);
+      if (this._rescueTriggerCount >= tc.minRescues) {
+        this._beginTectonicWarning(tileMap, fsm, events);
+      }
+    }
+
     return shifted;
   }
 
@@ -659,6 +685,44 @@ export class HazardManager {
     });
   }
 
+  _beginTectonicWarning(tileMap, fsm, events = null) {
+    const tc = this._tectonicConfig;
+    if (!tc || !tc.enabled || tc.events.length === 0) {
+      return null;
+    }
+    if (tc.maxShifts !== null && this._tectonicShiftsExecuted >= tc.maxShifts) {
+      return null;
+    }
+
+    const spec = tc.events[this._tectonicIndex % tc.events.length];
+    this._tectonicIndex += 1;
+    this._activeTectonicWarning = {
+      spec,
+      remaining: tc.warningDuration,
+      duration: tc.warningDuration,
+    };
+    this._markTectonicShiftTelegraphs(spec, tileMap, 0.25);
+
+    if (fsm && fsm.mode === GAME_STATES.PLAYING) {
+      fsm.triggerStageShiftWarning({
+        duration: tc.warningDuration,
+        description: spec.description,
+      });
+    }
+
+    const warningPayload = {
+      id: spec.id,
+      description: spec.description,
+      countdown: tc.warningDuration,
+      closeCells: spec.closeCells,
+      openCells: spec.openCells,
+    };
+    if (events && Array.isArray(events.tectonicWarnings)) {
+      events.tectonicWarnings.push(warningPayload);
+    }
+    return warningPayload;
+  }
+
   _updateTectonicShifts(dt, tileMap, fsm, events) {
     const tc = this._tectonicConfig;
     if (!tc || !tc.enabled || tc.events.length === 0) {
@@ -683,9 +747,13 @@ export class HazardManager {
       if (w.remaining <= 0) {
         const completedSpec = w.spec;
         this._activeTectonicWarning = null;
-        this._tectonicTimer = tc.period;
+        this._tectonicTimer = tc.trigger === 'on_rescue' ? 0 : tc.period;
         this._executeTectonicShift(completedSpec, tileMap, fsm, events);
       }
+      return;
+    }
+
+    if (tc.trigger === 'on_rescue') {
       return;
     }
 
@@ -695,29 +763,7 @@ export class HazardManager {
 
     this._tectonicTimer -= dt;
     if (this._tectonicTimer <= 0) {
-      const spec = tc.events[this._tectonicIndex % tc.events.length];
-      this._tectonicIndex += 1;
-      this._activeTectonicWarning = {
-        spec,
-        remaining: tc.warningDuration,
-        duration: tc.warningDuration,
-      };
-      this._markTectonicShiftTelegraphs(spec, tileMap, 0.25);
-
-      if (fsm && fsm.mode === GAME_STATES.PLAYING) {
-        fsm.triggerStageShiftWarning({
-          duration: tc.warningDuration,
-          description: spec.description,
-        });
-      }
-
-      events.tectonicWarnings.push({
-        id: spec.id,
-        description: spec.description,
-        countdown: tc.warningDuration,
-        closeCells: spec.closeCells,
-        openCells: spec.openCells,
-      });
+      this._beginTectonicWarning(tileMap, fsm, events);
     }
   }
 
@@ -1051,10 +1097,12 @@ export class HazardManager {
     }
     return {
       enabled: true,
+      trigger: this._tectonicConfig.trigger,
       nextCountdown: this._tectonicTimer,
       warningActive: Boolean(this._activeTectonicWarning),
       warningRemaining: this._activeTectonicWarning ? this._activeTectonicWarning.remaining : 0,
       shiftsExecuted: this._tectonicShiftsExecuted,
+      rescueTriggers: this._rescueTriggerCount,
       description: this._activeTectonicWarning ? this._activeTectonicWarning.spec.description : '',
     };
   }

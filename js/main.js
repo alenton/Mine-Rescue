@@ -824,20 +824,21 @@ export function createGameRuntime({
       tremorIntensity: hazardEvents.cameraShake,
       simTime: loop.simTime,
     });
-    if (workerEvents.tethered.length > 0) {
-      const shifted = hazards.notifyWorkerRescue('pickup', tileMap);
-      hazardEvents.bulkheadShifts.push(...shifted);
-      synth.playRescueChime({ kind: 'pickup' });
-    }
-    if (workerEvents.stabilized.length > 0) {
-      const shifted = hazards.notifyWorkerRescue('stabilized', tileMap);
-      hazardEvents.bulkheadShifts.push(...shifted);
-      synth.playRescueChime({ kind: 'stabilized' });
-    }
-    if (workerEvents.extracted.length > 0) {
-      const shifted = hazards.notifyWorkerRescue('extracted', tileMap);
-      hazardEvents.bulkheadShifts.push(...shifted);
-      synth.playRescueChime({ kind: 'extracted' });
+    for (const [eventKey, rescueKind] of [
+      ['tethered', 'pickup'],
+      ['stabilized', 'stabilized'],
+      ['extracted', 'extracted'],
+    ]) {
+      const list = workerEvents[eventKey];
+      if (list.length > 0) {
+        const shifted = hazards.notifyWorkerRescue(rescueKind, tileMap, {
+          fsm,
+          events: hazardEvents,
+          count: list.length,
+        });
+        hazardEvents.bulkheadShifts.push(...shifted);
+        synth.playRescueChime({ kind: rescueKind });
+      }
     }
     const oxygenEvents = oxygen.update(dt, { player, tileMap, fsm, hazards });
     if (oxygenEvents.collected.length > 0) {
@@ -854,6 +855,9 @@ export function createGameRuntime({
       synth.playCaveInRumble({ intensity: 0.55 });
     }
     for (const bw of hazardEvents.bulkheadWarnings) {
+      synth.playBulkheadShift({ warningOnly: true });
+    }
+    if (hazardEvents.tectonicWarnings.length > 0) {
       synth.playBulkheadShift({ warningOnly: true });
     }
     for (const bs of hazardEvents.bulkheadShifts) {
