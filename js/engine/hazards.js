@@ -91,6 +91,14 @@ export class HazardManager {
     this._rescueTriggerCount = 0;
     this._pendingRescueShifts = 0;
     this._activeTectonicWarning = null;
+    this._globalTremorConfig = null;
+    this._tremorTimer = 0;
+    this._tremorWarningActive = false;
+    this._tremorPulsesExecuted = 0;
+    this._extractionCycleConfig = null;
+    this._extractionTimer = 0;
+    this._activeShaftIndex = 0;
+    this._extractionWarningActive = false;
 
     this.configure({
       chainReactionStress,
@@ -200,6 +208,61 @@ export class HazardManager {
         this._activeTectonicWarning = null;
       }
     }
+
+    if (options.globalTremor !== undefined) {
+      const gt = options.globalTremor;
+      if (!gt || gt.enabled === false) {
+        this._globalTremorConfig = null;
+        this._tremorTimer = 0;
+        this._tremorWarningActive = false;
+        this._tremorPulsesExecuted = 0;
+      } else {
+        this._globalTremorConfig = {
+          enabled: true,
+          interval: Math.max(2.0, typeof gt.interval === 'number' ? gt.interval : 12.0),
+          firstDelay: typeof gt.firstDelay === 'number' ? Math.max(1.0, gt.firstDelay) : null,
+          warningDuration: clamp(typeof gt.warningDuration === 'number' ? gt.warningDuration : 1.6, 0.3, 4.0),
+          stressSpike: clamp(typeof gt.stressSpike === 'number' ? gt.stressSpike : 0.25, 0.05, 0.8),
+        };
+        this._tremorTimer =
+          this._globalTremorConfig.firstDelay !== null
+            ? this._globalTremorConfig.firstDelay
+            : this._globalTremorConfig.interval;
+        this._tremorWarningActive = false;
+        this._tremorPulsesExecuted = 0;
+      }
+    }
+
+    if (options.extractionCycle !== undefined) {
+      const ec = options.extractionCycle;
+      if (!ec || ec.enabled === false || !Array.isArray(ec.shafts) || ec.shafts.length < 2) {
+        this._extractionCycleConfig = null;
+        this._extractionTimer = 0;
+        this._activeShaftIndex = 0;
+        this._extractionWarningActive = false;
+      } else {
+        this._extractionCycleConfig = {
+          enabled: true,
+          interval: Math.max(3.0, typeof ec.interval === 'number' ? ec.interval : 8.5),
+          telegraphDuration: clamp(
+            typeof ec.telegraphDuration === 'number' ? ec.telegraphDuration : 1.8,
+            0.4,
+            4.0
+          ),
+          initialShaft: Number.isInteger(ec.initialShaft)
+            ? clamp(ec.initialShaft, 0, ec.shafts.length - 1)
+            : 0,
+          shafts: ec.shafts.map((s, idx) => ({
+            id: s.id || `shaft-${idx + 1}`,
+            label: s.label || `LIFT ${idx + 1}`,
+            cells: normalizeCellList(s.cells),
+          })),
+        };
+        this._activeShaftIndex = this._extractionCycleConfig.initialShaft;
+        this._extractionTimer = this._extractionCycleConfig.interval;
+        this._extractionWarningActive = false;
+      }
+    }
   }
 
   _initBulkheads() {
@@ -239,8 +302,29 @@ export class HazardManager {
     }
 
     this._initBulkheads();
+    if (this._globalTremorConfig) {
+      this._tremorTimer =
+        this._globalTremorConfig.firstDelay !== null
+          ? this._globalTremorConfig.firstDelay
+          : this._globalTremorConfig.interval;
+    } else {
+      this._tremorTimer = 0;
+    }
+    this._tremorWarningActive = false;
+    this._tremorPulsesExecuted = 0;
+
+    if (this._extractionCycleConfig) {
+      this._activeShaftIndex = this._extractionCycleConfig.initialShaft;
+      this._extractionTimer = this._extractionCycleConfig.interval;
+    } else {
+      this._activeShaftIndex = 0;
+      this._extractionTimer = 0;
+    }
+    this._extractionWarningActive = false;
+
     if (tileMap) {
       this._syncBulkheadsToTileMap(tileMap);
+      this._syncExtractionCycleToMap(tileMap, true);
     }
   }
 
@@ -418,6 +502,8 @@ export class HazardManager {
     let collapsedCount = 0;
 
     if (tileMap) {
+      this._updateGlobalTremor(dt, tileMap, events);
+
       for (const cell of tileMap.cells) {
         if (!cell.collapsed && (cell.type === TILE_TYPES.UNSTABLE || cell.type === TILE_TYPES.WEAK_WALL)) {
           this._collapseCell(cell, tileMap, null, { collapses: [] });
@@ -462,7 +548,9 @@ export class HazardManager {
     for (const bh of this._bulkheads) {
       if (!bh.initializedCells) {
         if (bh.resolvedCells.length === 0 && bh.channel) {
-          for (const cell of tileMap.cells) {
+          this._updateGlobalTremor(dt, tileMap, events);
+
+      for (const cell of tileMap.cells) {
             if (cell.type === TILE_TYPES.GATE && cell.gateChannel === bh.channel) {
               bh.resolvedCells.push({ col: cell.col, row: cell.row });
             }
@@ -848,6 +936,126 @@ export class HazardManager {
     }
   }
 
+  _syncExtractionCycleToMap(tileMap, immediate = true) {
+    const ec = this._extractionCycleConfig;
+    if (!ec || !tileMap) {
+      return;
+    }
+    for (let sIdx = 0; sIdx < ec.shafts.length; sIdx++) {
+      const isActive = sIdx === this._activeShaftIndex;
+      const targetTile = isActive ? TILE_TYPES.EXTRACTION : TILE_TYPES.EMPTY;
+      for (const c of ec.shafts[sIdx].cells) {
+        const cell = tileMap.getCell(c.col, c.row);
+        if (!cell) continue;
+        tileMap.setTile(c.col, c.row, targetTile);
+        const updated = tileMap.getCell(c.col, c.row);
+        if (updated) {
+          updated.shiftTarget = null;
+          updated.telegraphIntensity = 0;
+        }
+        if (!immediate) {
+          const pos = tileMap.tileToWorldCenter(c.col, c.row);
+          for (let p = 0; p < 5; p++) this._spawnDustMote(pos.x, pos.y, { burst: true });
+        }
+      }
+    }
+  }
+
+  _updateExtractionCycle(dt, tileMap, events) {
+    const ec = this._extractionCycleConfig;
+    if (!ec || !ec.enabled || !tileMap || ec.shafts.length < 2) {
+      return;
+    }
+
+    this._extractionTimer -= dt;
+    const nextIndex = (this._activeShaftIndex + 1) % ec.shafts.length;
+    const currentShaft = ec.shafts[this._activeShaftIndex];
+    const nextShaft = ec.shafts[nextIndex];
+
+    if (this._extractionTimer <= ec.telegraphDuration && this._extractionTimer > 0) {
+      const intensity = clamp(1 - this._extractionTimer / ec.telegraphDuration, 0.2, 1);
+      for (const c of currentShaft.cells) {
+        const cell = tileMap.getCell(c.col, c.row);
+        if (cell) {
+          cell.shiftTarget = 'closing';
+          cell.telegraphIntensity = Math.max(cell.telegraphIntensity, intensity);
+        }
+      }
+      for (const c of nextShaft.cells) {
+        const cell = tileMap.getCell(c.col, c.row);
+        if (cell) {
+          cell.shiftTarget = 'opening';
+          cell.telegraphIntensity = Math.max(cell.telegraphIntensity, intensity);
+        }
+      }
+      if (!this._extractionWarningActive) {
+        this._extractionWarningActive = true;
+        events.extractionWarnings.push({
+          fromShaftId: currentShaft.id,
+          toShaftId: nextShaft.id,
+          label: nextShaft.label,
+          countdown: this._extractionTimer,
+          cells: [...currentShaft.cells, ...nextShaft.cells].map((c) => ({ col: c.col, row: c.row })),
+        });
+      }
+    }
+
+    if (this._extractionTimer <= 0) {
+      this._extractionTimer += ec.interval;
+      this._activeShaftIndex = nextIndex;
+      this._extractionWarningActive = false;
+      this._syncExtractionCycleToMap(tileMap, false);
+      this.cameraShake = Math.max(this.cameraShake, 0.26);
+      events.extractionShifts.push({
+        activeShaftIndex: this._activeShaftIndex,
+        activeShaftId: nextShaft.id,
+        label: nextShaft.label,
+        cells: nextShaft.cells.map((c) => ({ col: c.col, row: c.row })),
+      });
+    }
+  }
+
+  _updateGlobalTremor(dt, tileMap, events) {
+    const gt = this._globalTremorConfig;
+    if (!gt || !gt.enabled || !tileMap) {
+      return;
+    }
+
+    this._tremorTimer -= dt;
+    if (this._tremorTimer <= gt.warningDuration && this._tremorTimer > 0) {
+      this.cameraShake = Math.max(this.cameraShake, 0.14);
+      if (!this._tremorWarningActive) {
+        this._tremorWarningActive = true;
+        events.tremorWarnings.push({
+          countdown: this._tremorTimer,
+          stressSpike: gt.stressSpike,
+        });
+      }
+    }
+
+    if (this._tremorTimer <= 0) {
+      this._tremorTimer += gt.interval;
+      this._tremorWarningActive = false;
+      this._tremorPulsesExecuted += 1;
+      const triggeredCollapses = this.applyTremorStress(tileMap, gt.stressSpike, 1);
+      this.cameraShake = Math.max(this.cameraShake, 0.48);
+      let burstCount = 0;
+      for (const cell of tileMap.cells) {
+        if (burstCount >= 16) break;
+        if (!cell.collapsed && cell.type === TILE_TYPES.UNSTABLE) {
+          const pos = tileMap.tileToWorldCenter(cell.col, cell.row);
+          this._spawnDustMote(pos.x, pos.y, { burst: true });
+          burstCount += 1;
+        }
+      }
+      events.tremorPulses.push({
+        pulseNumber: this._tremorPulsesExecuted,
+        stressSpike: gt.stressSpike,
+        triggeredCollapses,
+      });
+    }
+  }
+
   _spawnCaveInBoulders(cell, tileMap) {
     const center = tileMap.tileToWorldCenter(cell.col, cell.row);
     const count = Math.max(1, this.boulderCount);
@@ -1026,6 +1234,10 @@ export class HazardManager {
       bulkheadShifts: [],
       tectonicWarnings: [],
       tectonicShifts: [],
+      tremorWarnings: [],
+      tremorPulses: [],
+      extractionWarnings: [],
+      extractionShifts: [],
       playerHit: false,
       crushed: false,
       cameraShake: 0,
@@ -1085,6 +1297,8 @@ export class HazardManager {
           this._applyCellStress(cell, baseRate * sprintBoost * proximityFactor * dt, tileMap);
         }
       }
+
+      this._updateGlobalTremor(dt, tileMap, events);
 
       for (const cell of tileMap.cells) {
         if (cell.collapsed) {
@@ -1152,9 +1366,10 @@ export class HazardManager {
         }
       }
 
-      // Dynamic geometry updates: hydraulic bulkheads & tectonic shift events
+      // Dynamic geometry updates: hydraulic bulkheads, tectonic shifts & cycling extraction shafts
       this._updateBulkheads(dt, tileMap, events);
       this._updateTectonicShifts(dt, tileMap, fsm, events);
+      this._updateExtractionCycle(dt, tileMap, events);
     }
 
     this._updateBoulders(dt, events);
@@ -1222,6 +1437,36 @@ export class HazardManager {
     };
   }
 
+  getGlobalTremorStatus() {
+    if (!this._globalTremorConfig) {
+      return null;
+    }
+    return {
+      enabled: true,
+      interval: this._globalTremorConfig.interval,
+      nextPulse: this._tremorTimer,
+      warningActive: this._tremorWarningActive,
+      pulsesExecuted: this._tremorPulsesExecuted,
+      stressSpike: this._globalTremorConfig.stressSpike,
+    };
+  }
+
+  getExtractionCycleStatus() {
+    if (!this._extractionCycleConfig) {
+      return null;
+    }
+    const activeShaft = this._extractionCycleConfig.shafts[this._activeShaftIndex];
+    return {
+      enabled: true,
+      activeShaftIndex: this._activeShaftIndex,
+      activeShaftId: activeShaft ? activeShaft.id : null,
+      label: activeShaft ? activeShaft.label : '',
+      nextShiftCountdown: this._extractionTimer,
+      warningActive: this._extractionWarningActive,
+      shaftsCount: this._extractionCycleConfig.shafts.length,
+    };
+  }
+
   getSnapshot() {
     return {
       boulders: this.boulders.map((b) => ({ ...b })),
@@ -1231,6 +1476,8 @@ export class HazardManager {
       cameraShake: this.cameraShake,
       bulkheads: this.getBulkheadStates(),
       tectonic: this.getTectonicStatus(),
+      globalTremor: this.getGlobalTremorStatus(),
+      extractionCycle: this.getExtractionCycleStatus(),
     };
   }
 }

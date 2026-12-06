@@ -624,6 +624,8 @@ export function createGameRuntime({
         typeof cfg.sonarFatigueDecay === 'number' ? cfg.sonarFatigueDecay : 0.28,
       bulkheads: cfg.bulkheads || [],
       tectonicShifts: cfg.tectonicShifts || null,
+      globalTremor: cfg.globalTremor || null,
+      extractionCycle: cfg.extractionCycle || null,
     });
     hazards.reset(tileMap);
     oxygen.loadCanisters(cfg.canisters || []);
@@ -860,18 +862,26 @@ export function createGameRuntime({
     for (const creak of hazardEvents.creaks) {
       synth.playRockCrackle({ intensity: creak.intensity, volume: creak.volumeHint });
     }
+    for (const tw of hazardEvents.tremorWarnings) {
+      synth.playRockCrackle({ intensity: 0.75, volume: 0.6 });
+    }
     if (hazardEvents.collapses.length > 0 || hazardEvents.tectonicShifts.length > 0) {
       synth.playCaveInRumble({ intensity: 1.0 });
+    } else if (hazardEvents.tremorPulses.length > 0) {
+      synth.playCaveInRumble({ intensity: 0.72 });
     } else if (hazardEvents.boulderImpacts.length > 0) {
       synth.playCaveInRumble({ intensity: 0.55 });
     }
     for (const bw of hazardEvents.bulkheadWarnings) {
       synth.playBulkheadShift({ warningOnly: true });
     }
-    if (hazardEvents.tectonicWarnings.length > 0) {
+    if (hazardEvents.tectonicWarnings.length > 0 || hazardEvents.extractionWarnings.length > 0) {
       synth.playBulkheadShift({ warningOnly: true });
     }
     for (const bs of hazardEvents.bulkheadShifts) {
+      synth.playBulkheadShift({ warningOnly: false });
+    }
+    for (const es of hazardEvents.extractionShifts) {
       synth.playBulkheadShift({ warningOnly: false });
     }
     for (const beacon of workerEvents.beacons) {

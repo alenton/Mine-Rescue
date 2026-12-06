@@ -855,7 +855,585 @@ const LEVEL_6 = Object.freeze({
 
 validateLevelConfig(LEVEL_6);
 
-export const LEVELS = [LEVEL_1, LEVEL_2, LEVEL_3, LEVEL_4, LEVEL_5, LEVEL_6];
+const LEVEL_7 = Object.freeze({
+  id: 7,
+  sectorCode: 'S-07',
+  name: 'Tremor Clock',
+  difficultyLabel: 'HARD',
+  briefingNote:
+    'Global seismic pulses strike every 12s, spiking ceiling stress across all tunnels. Brace [E] support pillars!',
+  timeLimit: 75,
+  structuralIntegrity: 100,
+  rescueMode: RESCUE_MODES.ESCORT,
+  stabilizeDuration: 0.9,
+  autoProximityPickup: true,
+  stressMultiplier: 0.9,
+  collapseDamage: 10,
+  boulderCount: 3,
+  globalTremor: Object.freeze({
+    enabled: true,
+    interval: 12.0,
+    firstDelay: 12.0,
+    warningDuration: 1.6,
+    stressSpike: 0.28,
+  }),
+  playerSpawn: Object.freeze({ col: 4, row: 9, facingAngle: 0 }),
+  workers: Object.freeze([
+    Object.freeze({ id: 'L7-W1', name: 'Miner Kestrel', col: 18, row: 3 }),
+    Object.freeze({ id: 'L7-W2', name: 'Miner Holt', col: 20, row: 9 }),
+    Object.freeze({ id: 'L7-W3', name: 'Miner Vex', col: 18, row: 16 }),
+  ]),
+  canisters: Object.freeze([
+    Object.freeze({
+      id: 'L7-C1',
+      col: 26,
+      row: 2,
+      kind: CANISTER_KINDS.OXYGEN_STABILIZER,
+      timeBonus: 10,
+      integrityBonus: 10,
+      stressRelief: 0.3,
+    }),
+    Object.freeze({
+      id: 'L7-C2',
+      col: 26,
+      row: 15,
+      kind: CANISTER_KINDS.OXYGEN_STABILIZER,
+      timeBonus: 10,
+      integrityBonus: 10,
+      stressRelief: 0.3,
+    }),
+  ]),
+  bulkheads: Object.freeze([]),
+  tectonicShifts: null,
+  cellOverrides: Object.freeze({
+    '9,2': Object.freeze({ stress: 0.44 }),
+    '10,2': Object.freeze({ stress: 0.48 }),
+    '11,2': Object.freeze({ stress: 0.44 }),
+    '13,2': Object.freeze({ stress: 0.46 }),
+    '14,2': Object.freeze({ stress: 0.48 }),
+    '15,2': Object.freeze({ stress: 0.46 }),
+    '24,2': Object.freeze({ stress: 0.52 }),
+    '25,2': Object.freeze({ stress: 0.54 }),
+    '9,4': Object.freeze({ stress: 0.42 }),
+    '10,4': Object.freeze({ stress: 0.46 }),
+    '11,4': Object.freeze({ stress: 0.42 }),
+    '13,4': Object.freeze({ stress: 0.42 }),
+    '14,4': Object.freeze({ stress: 0.46 }),
+    '15,4': Object.freeze({ stress: 0.42 }),
+    '9,8': Object.freeze({ stress: 0.46 }),
+    '10,8': Object.freeze({ stress: 0.48 }),
+    '11,8': Object.freeze({ stress: 0.46 }),
+    '12,8': Object.freeze({ stress: 0.44 }),
+    '14,8': Object.freeze({ stress: 0.44 }),
+    '15,8': Object.freeze({ stress: 0.48 }),
+    '16,8': Object.freeze({ stress: 0.48 }),
+    '17,8': Object.freeze({ stress: 0.44 }),
+    '24,8': Object.freeze({ stress: 0.50 }),
+    '25,8': Object.freeze({ stress: 0.52 }),
+    '9,10': Object.freeze({ stress: 0.44 }),
+    '10,10': Object.freeze({ stress: 0.48 }),
+    '11,10': Object.freeze({ stress: 0.46 }),
+    '12,10': Object.freeze({ stress: 0.44 }),
+    '14,10': Object.freeze({ stress: 0.44 }),
+    '15,10': Object.freeze({ stress: 0.48 }),
+    '16,10': Object.freeze({ stress: 0.48 }),
+    '17,10': Object.freeze({ stress: 0.44 }),
+    '24,10': Object.freeze({ stress: 0.50 }),
+    '25,10': Object.freeze({ stress: 0.52 }),
+    '9,14': Object.freeze({ stress: 0.42 }),
+    '10,14': Object.freeze({ stress: 0.46 }),
+    '11,14': Object.freeze({ stress: 0.42 }),
+    '13,14': Object.freeze({ stress: 0.42 }),
+    '14,14': Object.freeze({ stress: 0.46 }),
+    '15,14': Object.freeze({ stress: 0.42 }),
+    '24,15': Object.freeze({ stress: 0.52 }),
+    '25,15': Object.freeze({ stress: 0.54 }),
+    '9,16': Object.freeze({ stress: 0.44 }),
+    '10,16': Object.freeze({ stress: 0.48 }),
+    '11,16': Object.freeze({ stress: 0.44 }),
+    '13,16': Object.freeze({ stress: 0.46 }),
+    '14,16': Object.freeze({ stress: 0.48 }),
+    '15,16': Object.freeze({ stress: 0.44 }),
+  }),
+  layout: Object.freeze([
+    '##############################', // 00: Top border (HUD)
+    '#......................#######', // 01: Roof over Canister L7-C1 spur
+    '#..P.....~~~P~~~........~~.###', // 02: Upper seismic gallery + L7-C1 (25, 2)
+    '#......................#######', // 03: Miner Kestrel (18, 3)
+    '#........~~~P~~~.............#', // 04:
+    '#...###########..#######.....#', // 05: Doorway (15..16) & East Flank (24..28)
+    '#...###########..#######.....#', // 06:
+    '#............................#', // 07:
+    '#........~~~~P~~~~......~~...#', // 08: Central seismic gallery
+    '#EE..........................#', // 09: Lift (1..2); Spawn (4, 9); Miner Holt (20, 9)
+    '#EE......~~~~P~~~~......~~...#', // 10:
+    '#............................#', // 11:
+    '#...###########..#######.....#', // 12:
+    '#...###########..#######.....#', // 13:
+    '#........~~~P~~~.......#######', // 14: Lower seismic gallery
+    '#..P....................~~.###', // 15: L7-C2 (25, 15) behind unstable threshold
+    '#........~~~P~~~.......#######', // 16: Miner Vex (18, 16)
+    '#............................#', // 17:
+    '#............................#', // 18:
+    '##############################', // 19: Bottom border (HUD)
+  ]),
+});
+
+validateLevelConfig(LEVEL_7);
+
+const LEVEL_8 = Object.freeze({
+  id: 8,
+  sectorCode: 'S-08',
+  name: 'Split Extraction',
+  difficultyLabel: 'HARD',
+  briefingNote:
+    'Extraction lift alternates between the North and South shafts every 8.5s. Time your rescue sprints to catch the active lift.',
+  timeLimit: 80,
+  structuralIntegrity: 100,
+  rescueMode: RESCUE_MODES.ESCORT,
+  stabilizeDuration: 0.9,
+  autoProximityPickup: true,
+  stressMultiplier: 0.92,
+  collapseDamage: 12,
+  boulderCount: 3,
+  extractionCycle: Object.freeze({
+    enabled: true,
+    interval: 8.5,
+    telegraphDuration: 1.8,
+    initialShaft: 0,
+    shafts: Object.freeze([
+      Object.freeze({
+        id: 'north-lift',
+        label: 'NORTH LIFT',
+        cells: Object.freeze([
+          Object.freeze({ col: 1, row: 3 }),
+          Object.freeze({ col: 2, row: 3 }),
+          Object.freeze({ col: 1, row: 4 }),
+          Object.freeze({ col: 2, row: 4 }),
+        ]),
+      }),
+      Object.freeze({
+        id: 'south-lift',
+        label: 'SOUTH LIFT',
+        cells: Object.freeze([
+          Object.freeze({ col: 1, row: 15 }),
+          Object.freeze({ col: 2, row: 15 }),
+          Object.freeze({ col: 1, row: 16 }),
+          Object.freeze({ col: 2, row: 16 }),
+        ]),
+      }),
+    ]),
+  }),
+  playerSpawn: Object.freeze({ col: 4, row: 7, facingAngle: 0 }),
+  workers: Object.freeze([
+    Object.freeze({ id: 'L8-W1', name: 'Miner Solis', col: 24, row: 3 }),
+    Object.freeze({ id: 'L8-W2', name: 'Miner Rook', col: 19, row: 9 }),
+    Object.freeze({ id: 'L8-W3', name: 'Miner Tess', col: 24, row: 16 }),
+  ]),
+  canisters: Object.freeze([
+    Object.freeze({
+      id: 'L8-C1',
+      col: 27,
+      row: 9,
+      kind: CANISTER_KINDS.OXYGEN_STABILIZER,
+      timeBonus: 10,
+      integrityBonus: 10,
+      stressRelief: 0.3,
+    }),
+  ]),
+  bulkheads: Object.freeze([
+    Object.freeze({
+      id: 'L8-BH-WEST',
+      channel: 'A',
+      mode: BULKHEAD_MODES.INTERVAL,
+      interval: 5.0,
+      telegraphDuration: 1.35,
+      phaseOffset: 0,
+      initialOpen: true,
+      cells: Object.freeze([
+        Object.freeze({ col: 2, row: 9 }),
+        Object.freeze({ col: 3, row: 9 }),
+      ]),
+    }),
+  ]),
+  tectonicShifts: null,
+  cellOverrides: Object.freeze({
+    '2,9': Object.freeze({ gateChannel: 'A', gateOpen: true }),
+    '3,9': Object.freeze({ gateChannel: 'A', gateOpen: true }),
+    '11,2': Object.freeze({ stress: 0.50 }),
+    '12,2': Object.freeze({ stress: 0.54 }),
+    '13,2': Object.freeze({ stress: 0.50 }),
+    '24,2': Object.freeze({ stress: 0.52 }),
+    '25,2': Object.freeze({ stress: 0.54 }),
+    '11,4': Object.freeze({ stress: 0.48 }),
+    '12,4': Object.freeze({ stress: 0.52 }),
+    '13,4': Object.freeze({ stress: 0.48 }),
+    '10,8': Object.freeze({ stress: 0.50 }),
+    '11,8': Object.freeze({ stress: 0.54 }),
+    '12,8': Object.freeze({ stress: 0.50 }),
+    '24,9': Object.freeze({ stress: 0.54 }),
+    '25,9': Object.freeze({ stress: 0.58 }),
+    '10,11': Object.freeze({ stress: 0.50 }),
+    '11,11': Object.freeze({ stress: 0.54 }),
+    '12,11': Object.freeze({ stress: 0.50 }),
+    '11,14': Object.freeze({ stress: 0.48 }),
+    '12,14': Object.freeze({ stress: 0.52 }),
+    '13,14': Object.freeze({ stress: 0.48 }),
+    '11,16': Object.freeze({ stress: 0.50 }),
+    '12,16': Object.freeze({ stress: 0.54 }),
+    '13,16': Object.freeze({ stress: 0.50 }),
+    '24,16': Object.freeze({ stress: 0.52 }),
+    '25,16': Object.freeze({ stress: 0.54 }),
+  }),
+  layout: Object.freeze([
+    '##############################', // 00: Top border (HUD)
+    '#.....#......................#', // 01:
+    '#..........~~~...P......~~...#', // 02: Open North West<->East transit (col 6 open rows 2..4)
+    '#EE..........................#', // 03: North Extraction Lift (1..2, 3..4); Miner Solis (24, 3)
+    '#EE........~~~...............#', // 04:
+    '#.....########..#######......#', // 05:
+    '#..P..########..#######......#', // 06:
+    '#.....#......................#', // 07: Spawn (4, 7) north of West Gate
+    '#.....#...~~~....P......######', // 08:
+    '##GG###.................~~..##', // 09: West Lift Gate (2..3, 9); Miner Rook (19, 9); L8-C1 (27, 9)
+    '#.....#.................######', // 10:
+    '#.....#...~~~....P...........#', // 11:
+    '#.....########..#######......#', // 12:
+    '#..P..########..#######......#', // 13:
+    '#..........~~~...............#', // 14: Open South West<->East transit (col 6 open rows 14..16)
+    '#............................#', // 15: Alternate South Lift Shaft (1..2, 15..16)
+    '#..........~~~...P......~~...#', // 16: Miner Tess (24, 16)
+    '#.....#......................#', // 17:
+    '#.....#......................#', // 18:
+    '##############################', // 19: Bottom border (HUD)
+  ]),
+});
+
+validateLevelConfig(LEVEL_8);
+
+const LEVEL_9 = Object.freeze({
+  id: 9,
+  sectorCode: 'S-09',
+  name: 'Labyrinth Collapse',
+  difficultyLabel: 'HARD',
+  briefingNote:
+    'Dense unstable maze with thin air reserves. Collect O2 canisters along maze junctions to buy time and stabilize rock.',
+  timeLimit: 72,
+  structuralIntegrity: 100,
+  rescueMode: RESCUE_MODES.ESCORT,
+  stabilizeDuration: 0.9,
+  autoProximityPickup: true,
+  stressMultiplier: 0.9,
+  collapseDamage: 9,
+  boulderCount: 3,
+  playerSpawn: Object.freeze({ col: 4, row: 9, facingAngle: 0 }),
+  workers: Object.freeze([
+    Object.freeze({ id: 'L9-W1', name: 'Miner Quill', col: 25, row: 3 }),
+    Object.freeze({ id: 'L9-W2', name: 'Miner Bram', col: 17, row: 9 }),
+    Object.freeze({ id: 'L9-W3', name: 'Miner Zara', col: 25, row: 16 }),
+  ]),
+  canisters: Object.freeze([
+    Object.freeze({
+      id: 'L9-C1',
+      col: 13,
+      row: 3,
+      kind: CANISTER_KINDS.OXYGEN_STABILIZER,
+      timeBonus: 10,
+      integrityBonus: 10,
+      stressRelief: 0.3,
+    }),
+    Object.freeze({
+      id: 'L9-C2',
+      col: 20,
+      row: 10,
+      kind: CANISTER_KINDS.OXYGEN_STABILIZER,
+      timeBonus: 10,
+      integrityBonus: 10,
+      stressRelief: 0.3,
+    }),
+    Object.freeze({
+      id: 'L9-C3',
+      col: 11,
+      row: 16,
+      kind: CANISTER_KINDS.OXYGEN_STABILIZER,
+      timeBonus: 10,
+      integrityBonus: 10,
+      stressRelief: 0.3,
+    }),
+  ]),
+  bulkheads: Object.freeze([]),
+  tectonicShifts: null,
+  cellOverrides: Object.freeze({
+    '7,1': Object.freeze({ stress: 0.42 }),
+    '8,1': Object.freeze({ stress: 0.48 }),
+    '9,1': Object.freeze({ stress: 0.44 }),
+    '13,1': Object.freeze({ stress: 0.46 }),
+    '14,1': Object.freeze({ stress: 0.50 }),
+    '15,1': Object.freeze({ stress: 0.46 }),
+    '19,1': Object.freeze({ stress: 0.44 }),
+    '20,1': Object.freeze({ stress: 0.48 }),
+    '21,1': Object.freeze({ stress: 0.44 }),
+    '8,2': Object.freeze({ stress: 0.52 }),
+    '9,2': Object.freeze({ stress: 0.56 }),
+    '11,3': Object.freeze({ stress: 0.52 }),
+    '12,3': Object.freeze({ stress: 0.56 }),
+    '15,3': Object.freeze({ stress: 0.48 }),
+    '16,3': Object.freeze({ stress: 0.52 }),
+    '17,3': Object.freeze({ stress: 0.48 }),
+    '6,3': Object.freeze({ stress: 0.45 }),
+    '7,3': Object.freeze({ stress: 0.50 }),
+    '8,3': Object.freeze({ stress: 0.52 }),
+    '8,6': Object.freeze({ stress: 0.50 }),
+    '9,6': Object.freeze({ stress: 0.54 }),
+    '19,6': Object.freeze({ stress: 0.50 }),
+    '20,6': Object.freeze({ stress: 0.54 }),
+    '7,7': Object.freeze({ stress: 0.44 }),
+    '8,7': Object.freeze({ stress: 0.48 }),
+    '9,7': Object.freeze({ stress: 0.44 }),
+    '24,8': Object.freeze({ stress: 0.50 }),
+    '25,8': Object.freeze({ stress: 0.54 }),
+    '26,8': Object.freeze({ stress: 0.50 }),
+    '13,10': Object.freeze({ stress: 0.52 }),
+    '14,10': Object.freeze({ stress: 0.56 }),
+    '15,10': Object.freeze({ stress: 0.52 }),
+    '24,10': Object.freeze({ stress: 0.50 }),
+    '25,10': Object.freeze({ stress: 0.54 }),
+    '26,10': Object.freeze({ stress: 0.50 }),
+    '9,13': Object.freeze({ stress: 0.48 }),
+    '10,13': Object.freeze({ stress: 0.52 }),
+    '8,15': Object.freeze({ stress: 0.46 }),
+    '9,15': Object.freeze({ stress: 0.50 }),
+    '13,15': Object.freeze({ stress: 0.50 }),
+    '14,15': Object.freeze({ stress: 0.54 }),
+    '15,15': Object.freeze({ stress: 0.50 }),
+    '8,16': Object.freeze({ stress: 0.52 }),
+    '9,16': Object.freeze({ stress: 0.56 }),
+    '18,16': Object.freeze({ stress: 0.48 }),
+    '19,16': Object.freeze({ stress: 0.52 }),
+    '20,16': Object.freeze({ stress: 0.48 }),
+  }),
+  layout: Object.freeze([
+    '##############################', // 00: Top border (HUD)
+    '#......~~~#..~~~..#~~~.......#', // 01: Upper unstable maze artery
+    '#..P...#~~#.###.#~#....###...#', // 02:
+    '#.....~~~.#~~.P~~~#..~.......#', // 03: Canister L9-C1 (13, 3); Miner Quill (25, 3)
+    '#.....#~~~###.#.###~~#####.###', // 04:
+    '#..###.#.....~#.....~~.......#', // 05:
+    '#..###~#~~.###P###.~~#.#####.#', // 06:
+    '#......~~~.#.....#..~~.......#', // 07:
+    '#.....###~~#.~~~.#~~~...~~~..#', // 08:
+    '#EE....P~....P.....~.#...P...#', // 09: Lift (1..2); Spawn (4, 9); Miner Bram (17, 9)
+    '#EE...~~~#.##~~~##~..~..~~~..#', // 10: Canister L9-C2 (20, 10)
+    '#........~.#.....#~..........#', // 11:
+    '#..####~~#.###P###.###.#####.#', // 12:
+    '#..###..~~~.....#~~~.........#', // 13:
+    '#.....###~~#.###.#.#######.###', // 14:
+    '#......~~~.#.~~~P#..~~.......#', // 15:
+    '#..P...#~~...P..~#~~~........#', // 16: Canister L9-C3 (11, 16); Miner Zara (25, 16)
+    '#......~~~#~~~..#~~~...#####.#', // 17:
+    '#............................#', // 18: Southern bypass drift
+    '##############################', // 19: Bottom border (HUD)
+  ]),
+});
+
+validateLevelConfig(LEVEL_9);
+
+const LEVEL_10 = Object.freeze({
+  id: 10,
+  sectorCode: 'S-10',
+  name: 'Redline Descent',
+  difficultyLabel: 'REDLINE',
+  briefingNote:
+    '4 trapped miners, rapid alternating gates, a 16s fault shift, and only 55s of oxygen. Sprint and grab canisters!',
+  timeLimit: 55,
+  structuralIntegrity: 100,
+  rescueMode: RESCUE_MODES.ESCORT,
+  stabilizeDuration: 0.85,
+  autoProximityPickup: true,
+  stressMultiplier: 0.95,
+  collapseDamage: 14,
+  boulderCount: 3,
+  playerSpawn: Object.freeze({ col: 4, row: 9, facingAngle: 0 }),
+  workers: Object.freeze([
+    Object.freeze({ id: 'L10-W1', name: 'Miner Axel', col: 14, row: 3 }),
+    Object.freeze({ id: 'L10-W2', name: 'Miner Rhea', col: 26, row: 3 }),
+    Object.freeze({ id: 'L10-W3', name: 'Miner Fen', col: 26, row: 16 }),
+    Object.freeze({ id: 'L10-W4', name: 'Miner Echo', col: 14, row: 16 }),
+  ]),
+  canisters: Object.freeze([
+    Object.freeze({
+      id: 'L10-C1',
+      col: 20,
+      row: 8,
+      kind: CANISTER_KINDS.OXYGEN_STABILIZER,
+      timeBonus: 10,
+      integrityBonus: 10,
+      stressRelief: 0.3,
+    }),
+    Object.freeze({
+      id: 'L10-C2',
+      col: 8,
+      row: 16,
+      kind: CANISTER_KINDS.OXYGEN_STABILIZER,
+      timeBonus: 10,
+      integrityBonus: 10,
+      stressRelief: 0.3,
+    }),
+  ]),
+  bulkheads: Object.freeze([
+    Object.freeze({
+      id: 'L10-GATE-NW',
+      channel: 'A',
+      mode: BULKHEAD_MODES.INTERVAL,
+      interval: 3.8,
+      telegraphDuration: 1.15,
+      phaseOffset: 0,
+      initialOpen: true,
+      cells: Object.freeze([
+        Object.freeze({ col: 7, row: 5 }),
+        Object.freeze({ col: 7, row: 6 }),
+      ]),
+    }),
+    Object.freeze({
+      id: 'L10-GATE-NE',
+      channel: 'B',
+      mode: BULKHEAD_MODES.INTERVAL,
+      interval: 3.8,
+      telegraphDuration: 1.15,
+      phaseOffset: 1.9,
+      initialOpen: false,
+      cells: Object.freeze([
+        Object.freeze({ col: 22, row: 5 }),
+        Object.freeze({ col: 22, row: 6 }),
+      ]),
+    }),
+    Object.freeze({
+      id: 'L10-GATE-SW',
+      channel: 'C',
+      mode: BULKHEAD_MODES.INTERVAL,
+      interval: 3.8,
+      telegraphDuration: 1.15,
+      phaseOffset: 1.9,
+      initialOpen: false,
+      cells: Object.freeze([
+        Object.freeze({ col: 7, row: 13 }),
+        Object.freeze({ col: 7, row: 14 }),
+      ]),
+    }),
+    Object.freeze({
+      id: 'L10-GATE-SE',
+      channel: 'D',
+      mode: BULKHEAD_MODES.INTERVAL,
+      interval: 3.8,
+      telegraphDuration: 1.15,
+      phaseOffset: 0,
+      initialOpen: true,
+      cells: Object.freeze([
+        Object.freeze({ col: 22, row: 13 }),
+        Object.freeze({ col: 22, row: 14 }),
+      ]),
+    }),
+  ]),
+  tectonicShifts: Object.freeze({
+    enabled: true,
+    trigger: 'timer',
+    firstDelay: 16.0,
+    period: 22.0,
+    warningDuration: 2.0,
+    maxShifts: 1,
+    events: Object.freeze([
+      Object.freeze({
+        id: 'L10-REDLINE-SHIFT',
+        description: 'REDLINE FAULT — MID GATES SEALED, CORE SHORTCUT SHATTERED',
+        closeCells: Object.freeze([
+          Object.freeze({ col: 13, row: 5, intoTile: TILE_TYPES.WALL }),
+          Object.freeze({ col: 14, row: 5, intoTile: TILE_TYPES.WALL }),
+          Object.freeze({ col: 13, row: 6, intoTile: TILE_TYPES.WALL }),
+          Object.freeze({ col: 14, row: 6, intoTile: TILE_TYPES.WALL }),
+          Object.freeze({ col: 13, row: 13, intoTile: TILE_TYPES.WALL }),
+          Object.freeze({ col: 14, row: 13, intoTile: TILE_TYPES.WALL }),
+          Object.freeze({ col: 13, row: 14, intoTile: TILE_TYPES.WALL }),
+          Object.freeze({ col: 14, row: 14, intoTile: TILE_TYPES.WALL }),
+        ]),
+        openCells: Object.freeze([
+          Object.freeze({ col: 25, row: 5, intoTile: TILE_TYPES.UNSTABLE, initialStress: 0.42 }),
+          Object.freeze({ col: 26, row: 5, intoTile: TILE_TYPES.UNSTABLE, initialStress: 0.42 }),
+          Object.freeze({ col: 25, row: 6, intoTile: TILE_TYPES.UNSTABLE, initialStress: 0.30 }),
+          Object.freeze({ col: 26, row: 6, intoTile: TILE_TYPES.UNSTABLE, initialStress: 0.30 }),
+        ]),
+        crackCells: Object.freeze([
+          Object.freeze({ col: 18, row: 9 }),
+          Object.freeze({ col: 18, row: 10 }),
+        ]),
+      }),
+    ]),
+  }),
+  cellOverrides: Object.freeze({
+    '7,5': Object.freeze({ gateChannel: 'A', gateOpen: true }),
+    '7,6': Object.freeze({ gateChannel: 'A', gateOpen: true }),
+    '22,5': Object.freeze({ gateChannel: 'B', gateOpen: false }),
+    '22,6': Object.freeze({ gateChannel: 'B', gateOpen: false }),
+    '7,13': Object.freeze({ gateChannel: 'C', gateOpen: false }),
+    '7,14': Object.freeze({ gateChannel: 'C', gateOpen: false }),
+    '22,13': Object.freeze({ gateChannel: 'D', gateOpen: true }),
+    '22,14': Object.freeze({ gateChannel: 'D', gateOpen: true }),
+    '10,2': Object.freeze({ stress: 0.50 }),
+    '11,2': Object.freeze({ stress: 0.54 }),
+    '12,2': Object.freeze({ stress: 0.50 }),
+    '24,2': Object.freeze({ stress: 0.50 }),
+    '25,2': Object.freeze({ stress: 0.54 }),
+    '10,4': Object.freeze({ stress: 0.48 }),
+    '11,4': Object.freeze({ stress: 0.52 }),
+    '8,8': Object.freeze({ stress: 0.50 }),
+    '9,8': Object.freeze({ stress: 0.54 }),
+    '8,11': Object.freeze({ stress: 0.50 }),
+    '9,11': Object.freeze({ stress: 0.54 }),
+    '10,15': Object.freeze({ stress: 0.48 }),
+    '11,15': Object.freeze({ stress: 0.52 }),
+    '10,17': Object.freeze({ stress: 0.50 }),
+    '11,17': Object.freeze({ stress: 0.54 }),
+    '12,17': Object.freeze({ stress: 0.50 }),
+    '24,17': Object.freeze({ stress: 0.50 }),
+    '25,17': Object.freeze({ stress: 0.54 }),
+  }),
+  layout: Object.freeze([
+    '##############################', // 00: Top border (HUD)
+    '#............................#', // 01:
+    '#..P......~~~...P.......~~...#', // 02:
+    '#............................#', // 03: Miner Axel (14, 3); Miner Rhea (26, 3)
+    '#.........~~............P....#', // 04:
+    '#...###G...##..#######G..##..#', // 05: Gates A (7, 5..6) & B (22, 5..6); Mid bypass (13..14) seals at 16s
+    '#...###G...##..#######G..##..#', // 06: East flank (27..28) open; (25..26, 5..6) opens at 16s!
+    '#.................#..........#', // 07:
+    '#.......~~...P....#..........#', // 08: Canister L10-C1 (20, 8)
+    '#EE..........P....%..........#', // 09: Lift (1..2); Spawn (4, 9); Core Weak Wall (18, 9..10) shatters at 16s!
+    '#EE...............%..........#', // 10:
+    '#.......~~...P....#..........#', // 11:
+    '#.................#..........#', // 12:
+    '#...###G...##..#######G..##..#', // 13: Gates C (7, 13..14) & D (22, 13..14)
+    '#...###G...##..#######G..##..#', // 14:
+    '#.........~~............P....#', // 15:
+    '#............................#', // 16: Canister L10-C2 (8, 16); Miner Echo (14, 16); Miner Fen (26, 16)
+    '#..P......~~~...P.......~~...#', // 17:
+    '#............................#', // 18:
+    '##############################', // 19: Bottom border (HUD)
+  ]),
+});
+
+validateLevelConfig(LEVEL_10);
+
+export const LEVELS = [
+  LEVEL_1,
+  LEVEL_2,
+  LEVEL_3,
+  LEVEL_4,
+  LEVEL_5,
+  LEVEL_6,
+  LEVEL_7,
+  LEVEL_8,
+  LEVEL_9,
+  LEVEL_10,
+];
 
 export function hasLevelConfig(levelIndex) {
   return LEVELS.some((lvl) => lvl.id === levelIndex);

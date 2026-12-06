@@ -392,6 +392,39 @@ export class GameRenderer {
         }
         this.triggerDirectionalShake(0.65, -0.76, 0.9, 0.42, 48);
       }
+      for (const tp of hazardEvents.tremorPulses || []) {
+        this.emitSonarRipple(px, py, {
+          maxRadius: 340,
+          speed: 380,
+          color: '245, 158, 11',
+          lineWidth: 2.0,
+        });
+        this.triggerDirectionalShake(0.75, 0.65, 0.68, 0.38, 56);
+      }
+      for (const ew of hazardEvents.extractionWarnings || []) {
+        for (const c of ew.cells || []) {
+          this.emitBulkheadSparks(
+            c.col * TILE_SIZE + TILE_SIZE * 0.5,
+            c.row * TILE_SIZE + TILE_SIZE * 0.5,
+            5,
+            { warningOnly: true }
+          );
+        }
+      }
+      for (const es of hazardEvents.extractionShifts || []) {
+        for (const c of es.cells || []) {
+          const cx = c.col * TILE_SIZE + TILE_SIZE * 0.5;
+          const cy = c.row * TILE_SIZE + TILE_SIZE * 0.5;
+          this.emitBulkheadSparks(cx, cy, 10, { warningOnly: false });
+          this.emitSonarRipple(cx, cy, {
+            maxRadius: 48,
+            speed: 130,
+            color: '52, 211, 153',
+            lineWidth: 1.8,
+          });
+        }
+        this.triggerDirectionalShake(0, 1, 0.45, 0.25, 48);
+      }
     }
 
     // 2. Consume worker beacon & rescue ripples
