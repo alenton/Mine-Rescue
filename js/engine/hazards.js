@@ -1272,7 +1272,7 @@ export class HazardManager {
 
       if (player) {
         const speed = Math.hypot(player.vx || 0, player.vy || 0);
-        const speedRatio = clamp(speed / 185, 0, 1.25);
+        const speedRatio = clamp(speed / 192, 0, 1.25);
         const sprintBoost = 0.35 + Math.pow(speedRatio, 1.35) * 1.15;
 
         const nearUnstable = getTilesWithinRadius(

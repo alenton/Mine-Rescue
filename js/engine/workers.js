@@ -10,7 +10,7 @@ import {
 } from './collision.js';
 
 export const WORKER_RADIUS = 8.5;
-export const WORKER_FOLLOW_SPEED = 178;
+export const WORKER_FOLLOW_SPEED = 206;
 export const WORKER_CALM_BEACON_PERIOD = 2.4;
 export const WORKER_PANIC_BEACON_PERIOD = 1.1;
 export const WORKER_PANIC_SENSE_RADIUS = 80;
@@ -324,7 +324,7 @@ export class WorkerManager {
       return;
     }
 
-    const desiredPlayerGap = 24;
+    const desiredPlayerGap = 20;
     const distToPlayer = Math.hypot(player.x - worker.x, player.y - worker.y);
 
     // Determine target waypoint: use direct LOS when close & unobstructed, else follow player's breadcrumb trail
@@ -373,8 +373,9 @@ export class WorkerManager {
 
     const dirX = dx / distToTarget;
     const dirY = dy / distToTarget;
-    const panicPenalty = worker.panicked ? 0.9 : 1.0;
-    const speed = WORKER_FOLLOW_SPEED * panicPenalty;
+    const panicPenalty = worker.panicked ? 0.95 : 1.0;
+    const catchupBoost = distToPlayer > 32 ? clamp(1 + (distToPlayer - 32) * 0.008, 1, 1.16) : 1.0;
+    const speed = WORKER_FOLLOW_SPEED * panicPenalty * catchupBoost;
     const moveStep = Math.min(speed * dt, usingBreadcrumb ? distToTarget : Math.max(0, distToPlayer - desiredPlayerGap));
 
     // Soft separation from earlier following workers so escorted miners don't overlap identically

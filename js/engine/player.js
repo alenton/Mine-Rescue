@@ -7,9 +7,9 @@ import {
 } from './collision.js';
 
 export const PLAYER_RADIUS = 10;
-export const PLAYER_MAX_SPEED = 185;
-export const PLAYER_ACCEL = 1750;
-export const PLAYER_FRICTION = 1950;
+export const PLAYER_MAX_SPEED = 192;
+export const PLAYER_ACCEL = 1850;
+export const PLAYER_FRICTION = 2050;
 export const PLAYER_TURN_BOOST = 1.4;
 
 export {

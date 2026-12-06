@@ -8,7 +8,7 @@ import {
 } from './tilemap.js';
 
 export const CORNER_SLIDE_MARGIN = 11;
-export const CORNER_SLIDE_SPEED = 165;
+export const CORNER_SLIDE_SPEED = 172;
 
 const COLLISION_SKIN = 0.01;
 const RAY_EPSILON = 1e-6;
