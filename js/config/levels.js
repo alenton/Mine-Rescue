@@ -21,15 +21,74 @@ function toWorldCenter(col, row) {
 }
 
 /**
- * Validates level geometry, entity spawns, and BFS corridor connectivity.
+ * Computes 4-connected BFS reachability from `(startCol, startRow)` across walkable tiles
+ * (treating dynamic `GATE` tiles as structurally passable since they cycle open).
  */
-export function validateLevelConfig(config) {
+export function computeReachableCells(map, startCol, startRow, { allowGates = true } = {}) {
+  const visited = new Uint8Array(GRID_COLS * GRID_ROWS);
+  if (!map || !map.inBounds(startCol, startRow)) {
+    return visited;
+  }
+
+  const queue = [{ col: startCol, row: startRow }];
+  visited[map.toIndex(startCol, startRow)] = 1;
+
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const [dc, dr] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nc = cur.col + dc;
+      const nr = cur.row + dr;
+      if (!map.inBounds(nc, nr)) continue;
+      const idx = map.toIndex(nc, nr);
+      if (visited[idx]) continue;
+      const cell = map.getCell(nc, nr);
+      const structurallyPassable =
+        !map.isSolid(nc, nr) || (allowGates && cell.type === TILE_TYPES.GATE);
+      if (structurallyPassable) {
+        visited[idx] = 1;
+        queue.push({ col: nc, row: nr });
+      }
+    }
+  }
+
+  return visited;
+}
+
+function assertExplicitLayoutDimensions(layout, levelId) {
+  if (!Array.isArray(layout) || layout.length !== GRID_ROWS) {
+    throw new RangeError(
+      `Level ${levelId} layout must have exact ${GRID_ROWS} rows (${GRID_COLS}x${GRID_ROWS}), got ${Array.isArray(layout) ? layout.length : typeof layout}.`
+    );
+  }
+  for (let row = 0; row < GRID_ROWS; row++) {
+    const rowData = layout[row];
+    const rowLen = typeof rowData === 'string' || Array.isArray(rowData) || rowData instanceof Uint8Array
+      ? rowData.length
+      : -1;
+    if (rowLen !== GRID_COLS) {
+      throw new RangeError(
+        `Level ${levelId} row ${row} must be exact width ${GRID_COLS} (${GRID_COLS}x${GRID_ROWS}), got ${rowLen}.`
+      );
+    }
+  }
+}
+
+/**
+ * Validates level geometry (`30x20`), valid spawn & extraction tiles, matching worker counts,
+ * bulkhead/canister placements, and BFS corridor reachability (initial and post-shift).
+ */
+export function validateLevelConfig(config, { verifyPostShifts = true } = {}) {
   if (!config || typeof config !== 'object') {
     throw new TypeError('Level config must be an object.');
   }
   if (!Number.isInteger(config.id) || config.id < 1 || config.id > TOTAL_LEVELS) {
     throw new RangeError(`Level id must be integer 1..${TOTAL_LEVELS}, got "${config.id}".`);
   }
+  if (typeof config.timeLimit !== 'number' || !Number.isFinite(config.timeLimit) || config.timeLimit <= 0) {
+    throw new RangeError(`Level ${config.id} timeLimit must be a positive number.`);
+  }
+
+  assertExplicitLayoutDimensions(config.layout, config.id);
 
   const map = TileMap.fromLayout(config.layout, config.cellOverrides || null);
   const extractionTiles = map.findTilesByType(TILE_TYPES.EXTRACTION);
@@ -45,42 +104,60 @@ export function validateLevelConfig(config) {
   if (!Array.isArray(config.workers) || config.workers.length === 0) {
     throw new Error(`Level ${config.id} must place at least one trapped worker.`);
   }
+  if (typeof config.totalWorkers === 'number' && config.totalWorkers !== config.workers.length) {
+    throw new Error(
+      `Level ${config.id} worker count mismatch: workers.length=${config.workers.length} vs totalWorkers=${config.totalWorkers}.`
+    );
+  }
 
-  // BFS reachability from playerSpawn across walkable tiles
-  const visited = new Uint8Array(GRID_COLS * GRID_ROWS);
-  const queue = [{ col: spawn.col, row: spawn.row }];
-  visited[map.toIndex(spawn.col, spawn.row)] = 1;
+  const seenWorkerIds = new Set();
+  const visited = computeReachableCells(map, spawn.col, spawn.row);
 
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-    for (const [dc, dr] of dirs) {
-      const nc = cur.col + dc;
-      const nr = cur.row + dr;
-      if (!map.inBounds(nc, nr)) continue;
-      const idx = map.toIndex(nc, nr);
-      if (visited[idx]) continue;
-      // Consider gates passable for structural topology checks (since gates cycle/open)
-      const cell = map.getCell(nc, nr);
-      const structurallyPassable = !map.isSolid(nc, nr) || cell.type === TILE_TYPES.GATE;
-      if (structurallyPassable) {
-        visited[idx] = 1;
-        queue.push({ col: nc, row: nr });
+  if (!extractionTiles.some((e) => visited[e.index] === 1)) {
+    throw new Error(`Level ${config.id} extraction shaft is unreachable from playerSpawn.`);
+  }
+
+  if (config.extractionCycle && config.extractionCycle.enabled) {
+    const shafts = config.extractionCycle.shafts;
+    if (!Array.isArray(shafts) || shafts.length < 2) {
+      throw new Error(`Level ${config.id} extractionCycle requires at least 2 shafts.`);
+    }
+    for (const shaft of shafts) {
+      if (!Array.isArray(shaft.cells) || shaft.cells.length === 0) {
+        throw new Error(`Level ${config.id} extraction shaft "${shaft.id || ''}" has no cells.`);
+      }
+      let shaftReachable = false;
+      for (const cellCoord of shaft.cells) {
+        if (!map.inBounds(cellCoord.col, cellCoord.row)) {
+          throw new Error(`Level ${config.id} extraction shaft cell out of bounds.`);
+        }
+        const cell = map.getCell(cellCoord.col, cellCoord.row);
+        if (cell.type === TILE_TYPES.WALL) {
+          throw new Error(`Level ${config.id} extraction shaft cell (${cellCoord.col},${cellCoord.row}) is in a solid wall.`);
+        }
+        if (visited[cell.index] === 1) {
+          shaftReachable = true;
+        }
+      }
+      if (!shaftReachable) {
+        throw new Error(`Level ${config.id} alternating extraction shaft "${shaft.id || ''}" is unreachable.`);
       }
     }
   }
 
-  const extReachable = extractionTiles.some((e) => visited[e.index] === 1);
-  if (!extReachable) {
-    throw new Error(`Level ${config.id} extraction shaft is unreachable from playerSpawn.`);
-  }
-
   for (const w of config.workers) {
+    const wKey = w.id || w.name;
+    if (w.id) {
+      if (seenWorkerIds.has(w.id)) {
+        throw new Error(`Level ${config.id} has duplicate worker id "${w.id}".`);
+      }
+      seenWorkerIds.add(w.id);
+    }
     if (!map.inBounds(w.col, w.row) || map.isSolid(w.col, w.row)) {
-      throw new Error(`Level ${config.id} worker "${w.id || w.name}" spawns in solid wall.`);
+      throw new Error(`Level ${config.id} worker "${wKey}" spawns in solid wall.`);
     }
     if (!visited[map.toIndex(w.col, w.row)]) {
-      throw new Error(`Level ${config.id} worker "${w.id || w.name}" is unreachable.`);
+      throw new Error(`Level ${config.id} worker "${wKey}" is unreachable from playerSpawn.`);
     }
   }
 
@@ -89,21 +166,73 @@ export function validateLevelConfig(config) {
       throw new Error(`Level ${config.id} canister "${c.id || ''}" spawns in solid wall.`);
     }
     if (!visited[map.toIndex(c.col, c.row)]) {
-      throw new Error(`Level ${config.id} canister "${c.id || ''}" is unreachable.`);
+      throw new Error(`Level ${config.id} canister "${c.id || ''}" is unreachable from playerSpawn.`);
     }
   }
 
-  if (config.tectonicShifts && Array.isArray(config.tectonicShifts.events)) {
-    for (const evt of config.tectonicShifts.events) {
-      for (const cellCoord of [...(evt.closeCells || []), ...(evt.openCells || []), ...(evt.crackCells || [])]) {
-        if (!map.inBounds(cellCoord.col, cellCoord.row)) {
-          throw new Error(`Level ${config.id} shift event "${evt.id}" has out-of-bounds cell.`);
+  for (const bh of config.bulkheads || []) {
+    for (const c of bh.cells || []) {
+      if (!map.inBounds(c.col, c.row)) {
+        throw new Error(`Level ${config.id} bulkhead "${bh.id}" has out-of-bounds cell.`);
+      }
+    }
+    if (bh.wallSwap) {
+      for (const c of [...(bh.wallSwap.openAsWallCells || []), ...(bh.wallSwap.closeAsWallCells || [])]) {
+        if (!map.inBounds(c.col, c.row)) {
+          throw new Error(`Level ${config.id} bulkhead "${bh.id}" wallSwap cell is out of bounds.`);
         }
       }
     }
   }
 
-  return true;
+  const shiftEvents =
+    config.tectonicShifts && Array.isArray(config.tectonicShifts.events)
+      ? config.tectonicShifts.events
+      : [];
+
+  let simMap = verifyPostShifts && shiftEvents.length > 0 ? map.clone() : null;
+  for (let s = 0; s < shiftEvents.length; s++) {
+    const evt = shiftEvents[s];
+    for (const cellCoord of [...(evt.closeCells || []), ...(evt.openCells || []), ...(evt.crackCells || [])]) {
+      if (!map.inBounds(cellCoord.col, cellCoord.row)) {
+        throw new Error(`Level ${config.id} shift event "${evt.id}" has out-of-bounds cell.`);
+      }
+    }
+    if (simMap) {
+      for (const c of evt.closeCells || []) {
+        simMap.setTile(c.col, c.row, Number.isInteger(c.intoTile) ? c.intoTile : TILE_TYPES.WALL);
+      }
+      for (const c of evt.openCells || []) {
+        simMap.setTile(c.col, c.row, Number.isInteger(c.intoTile) ? c.intoTile : TILE_TYPES.UNSTABLE);
+      }
+      for (const c of evt.crackCells || []) {
+        simMap.shatterWeakWall(c.col, c.row);
+      }
+      const postVisited = computeReachableCells(simMap, spawn.col, spawn.row);
+      const extAfter = simMap.findTilesByType(TILE_TYPES.EXTRACTION);
+      if (!extAfter.some((e) => postVisited[e.index] === 1)) {
+        throw new Error(`Level ${config.id} extraction unreachable after shift "${evt.id}".`);
+      }
+      for (const w of config.workers) {
+        if (!postVisited[simMap.toIndex(w.col, w.row)]) {
+          throw new Error(`Level ${config.id} worker "${w.id || w.name}" unreachable after shift "${evt.id}".`);
+        }
+      }
+    }
+  }
+
+  return {
+    valid: true,
+    id: config.id,
+    sectorCode: config.sectorCode || `S-${String(config.id).padStart(2, '0')}`,
+    name: config.name || `Sector ${config.id}`,
+    dimensions: `${GRID_COLS}x${GRID_ROWS}`,
+    workerCount: config.workers.length,
+    extractionCount: extractionTiles.length,
+    canisterCount: (config.canisters || []).length,
+    bulkheadCount: (config.bulkheads || []).length,
+    shiftCount: shiftEvents.length,
+  };
 }
 
 const LEVEL_1 = Object.freeze({
@@ -173,8 +302,6 @@ const LEVEL_1 = Object.freeze({
     '##############################', // 19: Bottom border (HUD)
   ]),
 });
-
-validateLevelConfig(LEVEL_1);
 
 const LEVEL_2 = Object.freeze({
   id: 2,
@@ -313,8 +440,6 @@ const LEVEL_2 = Object.freeze({
   ]),
 });
 
-validateLevelConfig(LEVEL_2);
-
 const LEVEL_3 = Object.freeze({
   id: 3,
   sectorCode: 'S-03',
@@ -430,8 +555,6 @@ const LEVEL_3 = Object.freeze({
   ]),
 });
 
-validateLevelConfig(LEVEL_3);
-
 const LEVEL_4 = Object.freeze({
   id: 4,
   sectorCode: 'S-04',
@@ -528,8 +651,6 @@ const LEVEL_4 = Object.freeze({
     '##############################', // 19: Bottom border (HUD)
   ]),
 });
-
-validateLevelConfig(LEVEL_4);
 
 const LEVEL_5 = Object.freeze({
   id: 5,
@@ -703,8 +824,6 @@ const LEVEL_5 = Object.freeze({
   ]),
 });
 
-validateLevelConfig(LEVEL_5);
-
 const LEVEL_6 = Object.freeze({
   id: 6,
   sectorCode: 'S-06',
@@ -853,8 +972,6 @@ const LEVEL_6 = Object.freeze({
   ]),
 });
 
-validateLevelConfig(LEVEL_6);
-
 const LEVEL_7 = Object.freeze({
   id: 7,
   sectorCode: 'S-07',
@@ -978,8 +1095,6 @@ const LEVEL_7 = Object.freeze({
     '##############################', // 19: Bottom border (HUD)
   ]),
 });
-
-validateLevelConfig(LEVEL_7);
 
 const LEVEL_8 = Object.freeze({
   id: 8,
@@ -1109,8 +1224,6 @@ const LEVEL_8 = Object.freeze({
   ]),
 });
 
-validateLevelConfig(LEVEL_8);
-
 const LEVEL_9 = Object.freeze({
   id: 9,
   sectorCode: 'S-09',
@@ -1235,8 +1348,6 @@ const LEVEL_9 = Object.freeze({
     '##############################', // 19: Bottom border (HUD)
   ]),
 });
-
-validateLevelConfig(LEVEL_9);
 
 const LEVEL_10 = Object.freeze({
   id: 10,
@@ -1420,8 +1531,6 @@ const LEVEL_10 = Object.freeze({
   ]),
 });
 
-validateLevelConfig(LEVEL_10);
-
 const LEVEL_11 = Object.freeze({
   id: 11,
   sectorCode: 'S-11',
@@ -1586,8 +1695,6 @@ const LEVEL_11 = Object.freeze({
     '##############################', // 19: Bottom border (HUD)
   ]),
 });
-
-validateLevelConfig(LEVEL_11);
 
 const LEVEL_12 = Object.freeze({
   id: 12,
@@ -1844,8 +1951,6 @@ const LEVEL_12 = Object.freeze({
   ]),
 });
 
-validateLevelConfig(LEVEL_12);
-
 export const LEVELS = [
   LEVEL_1,
   LEVEL_2,
@@ -1860,6 +1965,78 @@ export const LEVELS = [
   LEVEL_11,
   LEVEL_12,
 ];
+
+/**
+ * Runs full startup validation across all registered levels, checking exact 30x20 dimensions,
+ * valid spawn/extraction points, matching worker counts, and BFS geometry reachability.
+ */
+export function validateAllLevels(
+  levels = LEVELS,
+  { totalLevels = TOTAL_LEVELS, logger = typeof console !== 'undefined' ? console : null, quiet = false } = {}
+) {
+  if (!Array.isArray(levels) || levels.length !== totalLevels) {
+    const countErr = new RangeError(
+      `Expected exact ${totalLevels} level definitions, got ${Array.isArray(levels) ? levels.length : typeof levels}.`
+    );
+    if (!quiet && logger && typeof logger.error === 'function') {
+      logger.error(`[MineRescue] Startup level validation failed: ${countErr.message}`);
+    }
+    throw countErr;
+  }
+
+  const results = [];
+  const seenIds = new Set();
+
+  try {
+    for (let i = 0; i < levels.length; i++) {
+      const cfg = levels[i];
+      const expectedId = i + 1;
+      if (!cfg || cfg.id !== expectedId) {
+        throw new RangeError(`Expected sequential level id ${expectedId}, got ${cfg ? cfg.id : cfg}.`);
+      }
+      if (seenIds.has(cfg.id)) {
+        throw new Error(`Duplicate level id "${cfg.id}" detected.`);
+      }
+      seenIds.add(cfg.id);
+
+      const report = validateLevelConfig(cfg);
+      if (levels === LEVELS) {
+        const resolved = getLevelConfig(cfg.id);
+        if (!resolved || resolved.totalWorkers !== cfg.workers.length) {
+          throw new Error(
+            `Level ${cfg.id} resolved totalWorkers (${resolved ? resolved.totalWorkers : 'null'}) does not match workers.length (${cfg.workers.length}).`
+          );
+        }
+      }
+      results.push(report);
+    }
+  } catch (err) {
+    if (!quiet && logger && typeof logger.error === 'function') {
+      logger.error(`[MineRescue] Startup level validation failed: ${err.message}`);
+    }
+    throw err;
+  }
+
+  if (!quiet && logger) {
+    const logFn = typeof logger.info === 'function' ? logger.info.bind(logger) : typeof logger.log === 'function' ? logger.log.bind(logger) : null;
+    if (logFn) {
+      const summary = results
+        .map((r) => `${r.sectorCode}:${r.workerCount}W/${r.extractionCount}E`)
+        .join(' | ');
+      logFn(
+        `[MineRescue] Validated ${results.length}/${totalLevels} sectors (${GRID_COLS}x${GRID_ROWS} grid, spawn/extraction & BFS reachability OK): ${summary}`
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    totalLevels,
+    expectedDimensions: `${GRID_COLS}x${GRID_ROWS}`,
+    validatedCount: results.length,
+    results,
+  };
+}
 
 export function hasLevelConfig(levelIndex) {
   return LEVELS.some((lvl) => lvl.id === levelIndex);
@@ -1886,5 +2063,7 @@ export function buildLevelTileMap(levelConfig) {
   }
   return TileMap.fromLayout(levelConfig.layout, levelConfig.cellOverrides || null);
 }
+
+export const STARTUP_LEVEL_VALIDATION = validateAllLevels(LEVELS);
 
 export { BULKHEAD_MODES };
