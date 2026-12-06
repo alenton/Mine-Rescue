@@ -1,5 +1,6 @@
 import {
   GAME_STATES,
+  BRIEFING_AUTO_DURATION,
   GameStateMachine,
 } from './engine/state.js';
 import {
@@ -16,7 +17,11 @@ import { OxygenPressureSystem } from './engine/oxygen.js';
 import { SonarSystem, SONAR_DEFAULT_COOLDOWN } from './engine/sonar.js';
 import { GameRenderer } from './render/renderer.js';
 import { MineAudioSynth } from './audio/synth.js';
-import { getLevelConfig, buildLevelTileMap } from './config/levels.js';
+import {
+  TOTAL_LEVELS,
+  getLevelConfig,
+  buildLevelTileMap,
+} from './config/levels.js';
 
 export const LOGICAL_WIDTH = GRID_PIXEL_WIDTH;
 export const LOGICAL_HEIGHT = GRID_PIXEL_HEIGHT;
@@ -83,6 +88,7 @@ export class InputController {
 
     this.keysDown = new Set();
     this.queuedActions = new Set();
+    this.queuedTitleNav = [];
 
     this.mouse = {
       x: LOGICAL_WIDTH * 0.5,
@@ -181,6 +187,7 @@ export class InputController {
   clearAll() {
     this.keysDown.clear();
     this.queuedActions.clear();
+    this.queuedTitleNav = [];
     this.mouse.leftDown = false;
     this.mouse.rightDown = false;
     this.mouse.leftPressed = false;
@@ -212,6 +219,19 @@ export class InputController {
             this.queuedActions.add(action);
           }
         }
+      }
+
+      if (code === 'ArrowLeft' || code === 'KeyA' || code === 'BracketLeft') {
+        this.queuedTitleNav.push({ type: 'prev' });
+      } else if (code === 'ArrowRight' || code === 'KeyD' || code === 'BracketRight') {
+        this.queuedTitleNav.push({ type: 'next' });
+      } else if (code === 'Minus' || code === 'NumpadSubtract') {
+        this.queuedTitleNav.push({ type: 'direct', value: 11 });
+      } else if (code === 'Equal' || code === 'NumpadAdd') {
+        this.queuedTitleNav.push({ type: 'direct', value: 12 });
+      } else if (/^(Digit|Numpad)[0-9]$/.test(code)) {
+        const digit = Number(code.slice(-1));
+        this.queuedTitleNav.push({ type: 'digit', value: digit });
       }
     }
   }
@@ -314,6 +334,7 @@ export class InputController {
     const pausePressed = this.queuedActions.has('pause');
     const confirmPressed = this.queuedActions.has('confirm');
     const mutePressed = this.queuedActions.has('mute');
+    const titleNav = this.queuedTitleNav.length > 0 ? this.queuedTitleNav.splice(0) : [];
 
     this.queuedActions.clear();
 
@@ -341,6 +362,7 @@ export class InputController {
       pausePressed,
       confirmPressed,
       mutePressed,
+      titleNav,
       mouse: mouseSnapshot,
     };
   }
@@ -592,6 +614,8 @@ export function createGameRuntime({
     activeSimTicks: 0,
     sonarPulse: 0,
     extractFlash: 0,
+    selectedLevel: Number.isInteger(initialLevel) ? clamp(initialLevel, 1, TOTAL_LEVELS) : 1,
+    _digitPrefixTimer: 0,
   };
 
   const applyCanvasScale = () => {
@@ -648,6 +672,7 @@ export function createGameRuntime({
       return false;
     }
 
+    actorState.selectedLevel = clamp(levelIndex, 1, TOTAL_LEVELS);
     applyLevelEntities(cfg);
     if (resetScore) {
       fsm.startNewGame(levelIndex, cfg);
@@ -660,8 +685,25 @@ export function createGameRuntime({
     return true;
   };
 
+  const selectTitleLevel = (levelIndex) => {
+    const targetLevel = clamp(Math.round(levelIndex), 1, TOTAL_LEVELS);
+    actorState.selectedLevel = targetLevel;
+    const cfg = getLevelConfig(targetLevel);
+    if (cfg && fsm.mode === GAME_STATES.TITLE) {
+      applyLevelEntities(cfg);
+      fsm.prepareLevel(targetLevel, cfg, { enterBriefing: false });
+    }
+    return targetLevel;
+  };
+
   if (Number.isInteger(initialLevel)) {
     loadLevel(initialLevel, { enterBriefing: initialMode === GAME_STATES.LEVEL_BRIEFING, resetScore: true });
+    if (initialMode === GAME_STATES.TITLE) {
+      fsm.returnToTitle();
+      selectTitleLevel(actorState.selectedLevel);
+    }
+  } else if (initialMode === GAME_STATES.TITLE) {
+    selectTitleLevel(actorState.selectedLevel);
   }
 
   const unlockAudioGesture = () => {
@@ -695,36 +737,101 @@ export function createGameRuntime({
     synth.setAmbientIntensity(0);
   };
 
+  const performInstantRetry = () => {
+    resetActorPose();
+    actorState.restartCount += 1;
+    fsm.retryLevel(activeLevelConfig, { skipBriefing: true });
+    synth.startAmbientDrone();
+  };
+
   const handleFixedUpdate = (dt) => {
     const tickInput = input.consumeTickInput();
     if (tickInput.mutePressed) {
       synth.toggleMute();
     }
     const advanceTriggered = tickInput.confirmPressed || tickInput.mouse.leftPressed;
+    if (actorState._digitPrefixTimer > 0) {
+      actorState._digitPrefixTimer = Math.max(0, actorState._digitPrefixTimer - dt);
+    }
 
     if (fsm.mode === GAME_STATES.TITLE) {
       synth.stopAmbientDrone();
-      if (advanceTriggered || tickInput.sonarPressed) {
+
+      for (const nav of tickInput.titleNav || []) {
+        if (nav.type === 'prev') {
+          actorState._digitPrefixTimer = 0;
+          selectTitleLevel(((actorState.selectedLevel - 2 + TOTAL_LEVELS) % TOTAL_LEVELS) + 1);
+        } else if (nav.type === 'next') {
+          actorState._digitPrefixTimer = 0;
+          selectTitleLevel((actorState.selectedLevel % TOTAL_LEVELS) + 1);
+        } else if (nav.type === 'direct') {
+          actorState._digitPrefixTimer = 0;
+          selectTitleLevel(nav.value);
+        } else if (nav.type === 'digit') {
+          if (actorState._digitPrefixTimer > 0 && nav.value >= 0 && nav.value <= 2) {
+            actorState._digitPrefixTimer = 0;
+            selectTitleLevel(10 + nav.value);
+          } else if (nav.value === 1) {
+            actorState._digitPrefixTimer = 0.45;
+            selectTitleLevel(1);
+          } else if (nav.value === 0) {
+            actorState._digitPrefixTimer = 0;
+            selectTitleLevel(10);
+          } else {
+            actorState._digitPrefixTimer = 0;
+            selectTitleLevel(nav.value);
+          }
+        }
+      }
+
+      let clickedPillAction = null;
+      if (tickInput.mouse.leftPressed && typeof renderer.getTitleLayout === 'function') {
+        const { pills } = renderer.getTitleLayout();
+        const mx = tickInput.mouse.x;
+        const my = tickInput.mouse.y;
+        const hitPill = pills.find((p) => mx >= p.x && mx <= p.x + p.w && my >= p.y && my <= p.y + p.h);
+        if (hitPill) {
+          if (hitPill.level !== actorState.selectedLevel) {
+            selectTitleLevel(hitPill.level);
+            clickedPillAction = 'selected';
+          } else {
+            clickedPillAction = 'launch';
+          }
+        }
+      }
+
+      if (
+        clickedPillAction === 'launch' ||
+        (clickedPillAction !== 'selected' && (advanceTriggered || tickInput.sonarPressed))
+      ) {
         synth.unlock();
-        loadLevel(1, { enterBriefing: true, resetScore: true });
+        loadLevel(actorState.selectedLevel, { enterBriefing: true, resetScore: true });
       }
       fsm.tick(dt);
       return;
     }
 
     if (fsm.mode === GAME_STATES.LEVEL_BRIEFING) {
-      if (advanceTriggered || tickInput.sonarPressed) {
+      fsm.tick(dt);
+      const autoReady = fsm.getHudState().stateElapsed >= BRIEFING_AUTO_DURATION;
+      if (tickInput.restartPressed) {
+        synth.unlock();
+        performInstantRetry();
+      } else if (advanceTriggered || tickInput.sonarPressed || autoReady) {
         synth.unlock();
         resetActorPose();
         fsm.startPlay();
         synth.startAmbientDrone();
       }
-      fsm.tick(dt);
       return;
     }
 
     if (fsm.mode === GAME_STATES.LEVEL_COMPLETE) {
       synth.stopAmbientDrone();
+      if (tickInput.restartPressed) {
+        performInstantRetry();
+        return;
+      }
       if (advanceTriggered || tickInput.sonarPressed) {
         const nextIdx = fsm.currentLevelIndex + 1;
         const nextCfg = getLevelConfig(nextIdx);
@@ -742,10 +849,7 @@ export function createGameRuntime({
     if (fsm.mode === GAME_STATES.GAME_OVER) {
       synth.stopAmbientDrone();
       if (tickInput.restartPressed) {
-        resetActorPose();
-        actorState.restartCount += 1;
-        fsm.retryLevel(activeLevelConfig, { skipBriefing: true });
-        synth.startAmbientDrone();
+        performInstantRetry();
       } else if (advanceTriggered) {
         resetActorPose();
         actorState.restartCount += 1;
@@ -761,6 +865,7 @@ export function createGameRuntime({
       if (advanceTriggered || tickInput.sonarPressed) {
         resetActorPose();
         fsm.returnToTitle();
+        selectTitleLevel(1);
       }
       fsm.tick(dt);
       return;
@@ -768,10 +873,7 @@ export function createGameRuntime({
 
     // Active gameplay states (PLAYING, STAGE_SHIFT_WARNING)
     if (tickInput.restartPressed) {
-      resetActorPose();
-      actorState.restartCount += 1;
-      fsm.retryLevel(activeLevelConfig, { skipBriefing: true });
-      synth.startAmbientDrone();
+      performInstantRetry();
       return;
     }
 
@@ -941,6 +1043,7 @@ export function createGameRuntime({
       hud: fsm.getHudState(),
       inputSnapshot: input.peekState(),
       muted: synth.isMuted(),
+      selectedLevel: actorState.selectedLevel,
     });
   };
 
@@ -991,6 +1094,8 @@ export function createGameRuntime({
     synth,
     renderer,
     loadLevel,
+    selectLevel: selectTitleLevel,
+    get selectedLevel() { return actorState.selectedLevel; },
     getState: () => {
       const hud = fsm.getHudState();
       const playerSnap = player.getSnapshot();

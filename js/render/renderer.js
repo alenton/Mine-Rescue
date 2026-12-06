@@ -1688,7 +1688,7 @@ export class GameRenderer {
     ctx.fillRect(x + 1, y, 6, 4);
   }
 
-  _renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime, workers = null, hazards = null, muted = false }) {
+  _renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime, workers = null, hazards = null, muted = false, selectedLevel = 1 }) {
     const isPlayable = hud.mode === GAME_STATES.PLAYING || hud.mode === GAME_STATES.STAGE_SHIFT_WARNING;
     if (isPlayable && inputSnapshot && inputSnapshot.mouse && inputSnapshot.mouse.inside) {
       const mx = Math.round(inputSnapshot.mouse.x);
@@ -1863,29 +1863,16 @@ export class GameRenderer {
     }
 
     if (hud.mode === GAME_STATES.TITLE) {
-      this._renderModalBox(
-        ctx,
-        '#f59e0b',
-        'MINE RESCUE',
-        'ADVENTURE G0144 CORE  ·  TACTICAL SUBTERRANEAN EXTRACTION',
-        'PRESS [ENTER], [SPACE], OR CLICK TO START'
-      );
+      this._renderTitleOverlay(ctx, hud, simTime, selectedLevel);
     } else if (hud.mode === GAME_STATES.LEVEL_BRIEFING) {
-      this._renderModalBox(
-        ctx,
-        '#38bdf8',
-        `SECTOR ${hud.sectorCode}: ${hud.levelName.toUpperCase()}`,
-        `TRAPPED MINERS: ${hud.totalWorkers}   ·   OXYGEN: ${Math.round(hud.maxTime)}s   ·   DIFFICULTY: ${hud.difficultyLabel}`,
-        'PRESS [ENTER], [SPACE], OR CLICK TO DEPLOY',
-        hud.briefingNote || ''
-      );
+      this._renderBriefingBanner(ctx, hud, simTime);
     } else if (hud.mode === GAME_STATES.LEVEL_COMPLETE) {
       this._renderModalBox(
         ctx,
         '#34d399',
         `SECTOR ${hud.currentLevelIndex} EVACUATED`,
         `SCORE: ${hud.score}   ·   INTEGRITY: ${Math.round(hud.structuralIntegrity)}%`,
-        'PRESS [ENTER], [SPACE], OR CLICK FOR NEXT SECTOR'
+        'PRESS [ENTER], [SPACE], OR CLICK FOR NEXT SECTOR  |  [R] REPLAY'
       );
     } else if (hud.mode === GAME_STATES.GAME_OVER) {
       const cause = hud.failureReason === FAILURE_REASONS.SUFFOCATED ? 'SUFFOCATED' : 'COLLAPSED';
@@ -1894,7 +1881,7 @@ export class GameRenderer {
         '#ef4444',
         `MISSION FAILED // ${cause}`,
         hud.failureDetail || 'Subterranean collapse terminated extraction',
-        'PRESS [R] TO QUICK-RETRY  |  [ENTER] FOR BRIEFING'
+        'PRESS [R] FOR INSTANT RETRY  |  [ENTER] FOR BRIEFING'
       );
     } else if (hud.mode === GAME_STATES.VICTORY) {
       this._renderModalBox(
@@ -1914,9 +1901,304 @@ export class GameRenderer {
         '#f59e0b',
         'SYSTEM PAUSED',
         'SIMULATION HALTED',
-        'PRESS [P] TO RESUME  |  [R] QUICK RESTART'
+        'PRESS [P] TO RESUME  |  [R] INSTANT RETRY'
       );
     }
+  }
+
+  getTitleLayout() {
+    const bw = 740;
+    const bh = 408;
+    const bx = (this.width - bw) * 0.5;
+    const by = (this.height - bh) * 0.5 + 4;
+
+    const pillW = 50;
+    const pillH = 28;
+    const pillGap = 6;
+    const totalStripW = 12 * pillW + 11 * pillGap;
+    const stripX = (this.width - totalStripW) * 0.5;
+    const stripY = by + 236;
+
+    const pills = [];
+    for (let i = 0; i < 12; i++) {
+      pills.push({
+        level: i + 1,
+        x: stripX + i * (pillW + pillGap),
+        y: stripY,
+        w: pillW,
+        h: pillH,
+      });
+    }
+
+    const ctaButton = {
+      x: (this.width - 390) * 0.5,
+      y: by + 340,
+      w: 390,
+      h: 40,
+    };
+
+    return {
+      box: { x: bx, y: by, w: bw, h: bh },
+      pills,
+      ctaButton,
+    };
+  }
+
+  _wrapTextLines(ctx, text, maxWidth) {
+    const raw = String(text || '').trim();
+    if (!raw) {
+      return [];
+    }
+    const words = raw.split(/\s+/);
+    const lines = [];
+    let current = '';
+
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxWidth || !current) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    if (current) {
+      lines.push(current);
+    }
+    return lines;
+  }
+
+  _renderTitleBackdropPreview(ctx, simTime) {
+    ctx.fillStyle = 'rgba(3, 5, 10, 0.52)';
+    ctx.fillRect(0, 32, this.width, this.height - 64);
+
+    // Sweeping ambient headlamp scan across preview geometry
+    const beamX = this.width * (0.5 + 0.34 * Math.sin(simTime * 0.55));
+    const beamY = this.height * (0.5 + 0.16 * Math.cos(simTime * 0.42));
+    const grad = ctx.createRadialGradient(beamX, beamY, 16, beamX, beamY, 240);
+    grad.addColorStop(0, 'rgba(245, 158, 11, 0.14)');
+    grad.addColorStop(0.55, 'rgba(56, 189, 248, 0.06)');
+    grad.addColorStop(1, 'rgba(3, 5, 10, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(beamX, beamY, 240, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  _renderTitleOverlay(ctx, hud, simTime, selectedLevel = 1) {
+    const { box, pills, ctaButton } = this.getTitleLayout();
+    const activeLevel = clamp(selectedLevel || hud.currentLevelIndex || 1, 1, hud.totalLevels || 12);
+
+    ctx.fillStyle = 'rgba(4, 6, 10, 0.62)';
+    ctx.fillRect(0, 32, this.width, this.height - 64);
+
+    // Main terminal panel
+    ctx.fillStyle = 'rgba(10, 15, 24, 0.94)';
+    ctx.fillRect(box.x, box.y, box.w, box.h);
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
+    ctx.lineWidth = 1;
+
+    // Top accent bar
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.12)';
+    ctx.fillRect(box.x + 1, box.y + 1, box.w - 2, 74);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#f59e0b';
+    ctx.font = 'bold 30px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText('MINE RESCUE', this.width * 0.5, box.y + 16);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '12px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText(
+      'ADVENTURE G0144 CORE  ·  TACTICAL SUBTERRANEAN EXTRACTION',
+      this.width * 0.5,
+      box.y + 52
+    );
+
+    // Controls Legend Panel
+    const legendX = box.x + 28;
+    const legendY = box.y + 88;
+    const legendW = box.w - 56;
+    const legendH = 104;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(legendX, legendY, legendW, legendH);
+    ctx.strokeStyle = '#1e293b';
+    ctx.strokeRect(legendX + 0.5, legendY + 0.5, legendW - 1, legendH - 1);
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 11px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText('FIELD CONTROLS LEGEND', this.width * 0.5, legendY + 10);
+
+    const legendRows = [
+      ['[WASD / ARROWS] MOVE RESCUER', '[MOUSE / MOVE] AIM HEADLAMP'],
+      ['[SPACE] SEISMIC SONAR PING', '[E] RESCUE MINER / BRACE PILLAR'],
+      ['[P / ESC] PAUSE   [M] AUDIO', '[R] INSTANT SECTOR RETRY'],
+    ];
+    ctx.font = '11px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = '#e2e8f0';
+    for (let r = 0; r < legendRows.length; r++) {
+      const rowY = legendY + 32 + r * 22;
+      ctx.textAlign = 'right';
+      ctx.fillText(legendRows[r][0], this.width * 0.5 - 24, rowY);
+      ctx.textAlign = 'left';
+      ctx.fillText(legendRows[r][1], this.width * 0.5 + 24, rowY);
+    }
+
+    // 1-12 Quick-Select Level Switcher
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 11px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText(
+      'QUICK-SELECT SECTOR ([1–9], [0/-/=] 10–12, [◄ ►], OR CLICK)',
+      this.width * 0.5,
+      box.y + 210
+    );
+
+    for (const pill of pills) {
+      const selected = pill.level === activeLevel;
+      ctx.fillStyle = selected ? '#f59e0b' : 'rgba(30, 41, 59, 0.92)';
+      ctx.fillRect(pill.x, pill.y, pill.w, pill.h);
+      ctx.strokeStyle = selected ? '#fef3c7' : '#334155';
+      ctx.lineWidth = selected ? 1.6 : 1;
+      ctx.strokeRect(pill.x + 0.5, pill.y + 0.5, pill.w - 1, pill.h - 1);
+      ctx.lineWidth = 1;
+
+      ctx.fillStyle = selected ? '#090d14' : '#cbd5e1';
+      ctx.font = selected ? 'bold 13px "Cascadia Mono", Consolas, monospace' : '12px "Cascadia Mono", Consolas, monospace';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(pill.level).padStart(2, '0'), pill.x + pill.w * 0.5, pill.y + pill.h * 0.5);
+    }
+    ctx.textBaseline = 'top';
+
+    // Selected Sector Preview Metadata Line
+    const sectorCode = hud.sectorCode || `S-${String(activeLevel).padStart(2, '0')}`;
+    const sectorTitle = (hud.levelName || 'Sector').toUpperCase();
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 13px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText(
+      `SECTOR ${sectorCode}: ${sectorTitle}   ·   ${hud.totalWorkers} MINERS   ·   ${Math.round(hud.maxTime)}s O2   ·   ${hud.difficultyLabel}`,
+      this.width * 0.5,
+      box.y + 278
+    );
+
+    if (hud.briefingNote) {
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '11px "Cascadia Mono", Consolas, monospace';
+      const lines = this._wrapTextLines(ctx, hud.briefingNote, box.w - 72);
+      ctx.fillText(lines[0] || '', this.width * 0.5, box.y + 304);
+    }
+
+    // Launch CTA button
+    const btnPulse = 0.86 + 0.14 * Math.sin(simTime * 4.5);
+    ctx.fillStyle = `rgba(245, 158, 11, ${(0.22 * btnPulse).toFixed(3)})`;
+    ctx.fillRect(ctaButton.x, ctaButton.y, ctaButton.w, ctaButton.h);
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(ctaButton.x + 0.5, ctaButton.y + 0.5, ctaButton.w - 1, ctaButton.h - 1);
+    ctx.lineWidth = 1;
+
+    ctx.fillStyle = '#fef3c7';
+    ctx.font = 'bold 14px "Cascadia Mono", Consolas, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      `PRESS [ENTER] TO START SECTOR ${String(activeLevel).padStart(2, '0')}`,
+      this.width * 0.5,
+      ctaButton.y + ctaButton.h * 0.5
+    );
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+  }
+
+  _renderBriefingBanner(ctx, hud, simTime) {
+    ctx.fillStyle = 'rgba(4, 6, 10, 0.72)';
+    ctx.fillRect(0, 32, this.width, this.height - 64);
+
+    const bw = 690;
+    const bh = 228;
+    const bx = (this.width - bw) * 0.5;
+    const by = (this.height - bh) * 0.5 + 6;
+
+    ctx.fillStyle = 'rgba(11, 16, 24, 0.96)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+    ctx.lineWidth = 1;
+
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+    ctx.fillRect(bx + 1, by + 1, bw - 2, 30);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = 'bold 11px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText(
+      `TACTICAL BRIEFING  //  SECTOR ${String(hud.currentLevelIndex).padStart(2, '0')} OF ${String(hud.totalLevels).padStart(2, '0')}`,
+      this.width * 0.5,
+      by + 10
+    );
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 26px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText(
+      `SECTOR ${hud.sectorCode}: ${hud.levelName.toUpperCase()}`,
+      this.width * 0.5,
+      by + 44
+    );
+
+    ctx.font = 'bold 12px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillText(
+      `TRAPPED MINERS: ${hud.totalWorkers}   ·   OXYGEN: ${Math.round(hud.maxTime)}s   ·   DIFFICULTY: ${hud.difficultyLabel}`,
+      this.width * 0.5,
+      by + 82
+    );
+
+    // Objective box
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.fillRect(bx + 32, by + 108, bw - 64, 52);
+    ctx.strokeStyle = '#1e293b';
+    ctx.strokeRect(bx + 32.5, by + 108.5, bw - 65, 51);
+
+    ctx.font = '12px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = '#cbd5e1';
+    const noteLines = this._wrapTextLines(ctx, hud.briefingNote || 'Locate trapped miners and return to the extraction lift.', bw - 92);
+    if (noteLines.length <= 1) {
+      ctx.fillText(noteLines[0] || '', this.width * 0.5, by + 128);
+    } else {
+      ctx.fillText(noteLines[0], this.width * 0.5, by + 118);
+      ctx.fillText(noteLines.slice(1).join(' '), this.width * 0.5, by + 138);
+    }
+
+    // Crisp 2-second auto-deploy progress bar
+    const duration = typeof hud.briefingDuration === 'number' && hud.briefingDuration > 0 ? hud.briefingDuration : 2.0;
+    const elapsed = clamp(hud.stateElapsed || 0, 0, duration);
+    const ratio = clamp(elapsed / duration, 0, 1);
+    const remaining = Math.max(0, duration - elapsed);
+
+    const barX = bx + 44;
+    const barY = by + 174;
+    const barW = bw - 88;
+    const barH = 8;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(barX, barY, barW, barH);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(barX, barY, Math.round(barW * ratio), barH);
+    ctx.strokeStyle = '#334155';
+    ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+
+    const promptPulse = 0.78 + 0.22 * Math.sin(simTime * 8);
+    ctx.fillStyle = `rgba(248, 250, 252, ${promptPulse.toFixed(3)})`;
+    ctx.font = 'bold 12px "Cascadia Mono", Consolas, monospace';
+    ctx.fillText(
+      `DEPLOYING IN ${remaining.toFixed(1)}s  ·  [SPACE / ENTER] DEPLOY NOW  ·  [R] INSTANT RETRY`,
+      this.width * 0.5,
+      by + 194
+    );
+    ctx.textAlign = 'left';
   }
 
   _renderModalBox(ctx, accent, title, subtitle, prompt, detailNote = '') {
@@ -1970,6 +2252,7 @@ export class GameRenderer {
       hud = null,
       inputSnapshot = null,
       muted = false,
+      selectedLevel = 1,
     } = {}
   ) {
     if (!ctx) {
@@ -2047,6 +2330,8 @@ export class GameRenderer {
     } else if (isGameplay) {
       ctx.fillStyle = 'rgba(3, 5, 10, 0.55)';
       ctx.fillRect(0, 0, this.width, this.height);
+    } else if (hud && hud.mode === GAME_STATES.TITLE) {
+      this._renderTitleBackdropPreview(ctx, simTime);
     }
 
     // Layer 4: Spark bursts, sonar silhouettes/ripples, and diegetic world-space rescue UI
@@ -2060,7 +2345,13 @@ export class GameRenderer {
 
     // Layer 5: Diegetic top/bottom HUD bars & screen overlays
     if (hud) {
-      this._renderHudAndOverlays(ctx, hud, inputSnapshot, { simTime, workers, hazards, muted });
+      this._renderHudAndOverlays(ctx, hud, inputSnapshot, {
+        simTime,
+        workers,
+        hazards,
+        muted,
+        selectedLevel,
+      });
     }
   }
 }

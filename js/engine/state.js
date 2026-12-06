@@ -1,5 +1,6 @@
 export const MIN_LEVEL_INDEX = 1;
 export const MAX_LEVEL_INDEX = 12;
+export const BRIEFING_AUTO_DURATION = 2.0;
 
 export const GAME_STATES = Object.freeze({
   TITLE: 'TITLE',
@@ -42,6 +43,7 @@ export const ALLOWED_TRANSITIONS = Object.freeze({
   ]),
   [GAME_STATES.LEVEL_COMPLETE]: Object.freeze([
     GAME_STATES.LEVEL_BRIEFING,
+    GAME_STATES.PLAYING,
     GAME_STATES.VICTORY,
     GAME_STATES.TITLE,
   ]),
@@ -697,6 +699,8 @@ export class GameStateMachine {
       failureReason: s.failureReason,
       failureDetail: s.failureDetail,
       stateElapsed: s.stateElapsed,
+      briefingDuration: BRIEFING_AUTO_DURATION,
+      briefingRemaining: Math.max(0, BRIEFING_AUTO_DURATION - s.stateElapsed),
       levelElapsed: s.levelElapsed,
       stageShift: { ...s.stageShift },
       alerts: {
