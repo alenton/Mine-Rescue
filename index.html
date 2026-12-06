@@ -42,9 +42,30 @@
           JavaScript is required to run Mine Rescue. Please enable JavaScript and reload.
         </p>
       </noscript>
+      <p id="runtime-fallback-banner" class="noscript-banner" role="alert" hidden></p>
     </section>
   </main>
 
-  <script type="module" src="js/main.js"></script>
+  <script>
+    (function loadMineRescue() {
+      var banner = document.getElementById('runtime-fallback-banner');
+      var showError = function (message) {
+        if (!banner) return;
+        banner.hidden = false;
+        banner.textContent = message;
+      };
+      var script = document.createElement('script');
+      if (window.location.protocol === 'file:') {
+        script.src = 'js/offline-bundle.js';
+      } else {
+        script.type = 'module';
+        script.src = 'js/main.js';
+      }
+      script.onerror = function () {
+        showError('Unable to load Mine Rescue game scripts. Open over a local HTTP server (e.g. "npx serve ." or VS Code Live Server) or check that the js/ files are intact.');
+      };
+      document.body.appendChild(script);
+    })();
+  </script>
 </body>
 </html>
