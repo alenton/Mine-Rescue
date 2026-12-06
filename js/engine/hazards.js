@@ -56,6 +56,10 @@ export class HazardManager {
     collapseDamage = DEFAULT_COLLAPSE_INTEGRITY_DAMAGE,
     boulderCount = 2,
     maxParticles = 240,
+    chainReactionStress = 0,
+    chainReactionDelay = 0.14,
+    sonarStressMultiplier = 1.0,
+    sonarFatigueDecay = 0.28,
     bulkheads = [],
     tectonicShifts = null,
   } = {}) {
@@ -63,6 +67,10 @@ export class HazardManager {
     this.collapseDamage = collapseDamage;
     this.boulderCount = boulderCount;
     this.maxParticles = maxParticles;
+    this.chainReactionStress = chainReactionStress;
+    this.chainReactionDelay = chainReactionDelay;
+    this.sonarStressMultiplier = sonarStressMultiplier;
+    this.sonarFatigueDecay = sonarFatigueDecay;
 
     this.boulders = [];
     this.dustMotes = [];
@@ -72,6 +80,7 @@ export class HazardManager {
     this._nextBoulderId = 1;
     this._cellTimers = new Map();
     this._pendingCollapses = [];
+    this._cascadeQueue = [];
 
     this._bulkheadConfigs = [];
     this._bulkheads = [];
@@ -80,9 +89,17 @@ export class HazardManager {
     this._tectonicIndex = 0;
     this._tectonicShiftsExecuted = 0;
     this._rescueTriggerCount = 0;
+    this._pendingRescueShifts = 0;
     this._activeTectonicWarning = null;
 
-    this.configure({ bulkheads, tectonicShifts });
+    this.configure({
+      chainReactionStress,
+      chainReactionDelay,
+      sonarStressMultiplier,
+      sonarFatigueDecay,
+      bulkheads,
+      tectonicShifts,
+    });
   }
 
   configure(options = {}) {
@@ -94,6 +111,18 @@ export class HazardManager {
     }
     if (Number.isInteger(options.boulderCount) && options.boulderCount > 0) {
       this.boulderCount = options.boulderCount;
+    }
+    if (typeof options.chainReactionStress === 'number' && options.chainReactionStress >= 0) {
+      this.chainReactionStress = options.chainReactionStress;
+    }
+    if (typeof options.chainReactionDelay === 'number' && options.chainReactionDelay > 0) {
+      this.chainReactionDelay = options.chainReactionDelay;
+    }
+    if (typeof options.sonarStressMultiplier === 'number' && options.sonarStressMultiplier > 0) {
+      this.sonarStressMultiplier = options.sonarStressMultiplier;
+    }
+    if (typeof options.sonarFatigueDecay === 'number' && options.sonarFatigueDecay > 0) {
+      this.sonarFatigueDecay = options.sonarFatigueDecay;
     }
 
     if (Array.isArray(options.bulkheads)) {
@@ -193,10 +222,12 @@ export class HazardManager {
     this._nextBoulderId = 1;
     this._cellTimers.clear();
     this._pendingCollapses = [];
+    this._cascadeQueue = [];
     this._activeTectonicWarning = null;
     this._tectonicIndex = 0;
     this._tectonicShiftsExecuted = 0;
     this._rescueTriggerCount = 0;
+    this._pendingRescueShifts = 0;
 
     if (this._tectonicConfig && this._tectonicConfig.trigger !== 'on_rescue') {
       this._tectonicTimer =
@@ -277,7 +308,7 @@ export class HazardManager {
     return 1.0;
   }
 
-  _applyCellStress(cell, delta, tileMap) {
+  _applyCellStress(cell, delta, tileMap, { deferCascade = false } = {}) {
     if (!cell || delta <= 0 || cell.collapsed) {
       return false;
     }
@@ -298,7 +329,13 @@ export class HazardManager {
     }
 
     if (nextStress >= STRESS_COLLAPSE_THRESHOLD) {
-      this._pendingCollapses.push(cell);
+      if (deferCascade) {
+        if (!this._cascadeQueue.some((entry) => entry.cell === cell)) {
+          this._cascadeQueue.push({ cell, remaining: this.chainReactionDelay });
+        }
+      } else {
+        this._pendingCollapses.push(cell);
+      }
       return true;
     }
     return false;
@@ -316,7 +353,7 @@ export class HazardManager {
     this.sonarFatigue = clamp(this.sonarFatigue + 1.0, 0, 3.5);
     const excessive = this.sonarFatigue > 1.35;
     const fatigueFactor = excessive ? 1 + (this.sonarFatigue - 1.0) * 0.85 : 1.0;
-    const baseImpulse = 0.15 * fatigueFactor;
+    const baseImpulse = 0.15 * fatigueFactor * this.sonarStressMultiplier;
 
     const nearby = getTilesWithinRadius(
       originX,
@@ -460,6 +497,8 @@ export class HazardManager {
         if (!cell) continue;
         const nextType = bh.isOpen ? TILE_TYPES.WALL : TILE_TYPES.EMPTY;
         cell.type = nextType;
+        cell.shiftTarget = null;
+        cell.telegraphIntensity = 0;
         tileMap.tiles[cell.index] = nextType;
         if (!immediate) {
           const pos = tileMap.tileToWorldCenter(c.col, c.row);
@@ -471,6 +510,8 @@ export class HazardManager {
         if (!cell) continue;
         const nextType = bh.isOpen ? TILE_TYPES.EMPTY : TILE_TYPES.WALL;
         cell.type = nextType;
+        cell.shiftTarget = null;
+        cell.telegraphIntensity = 0;
         tileMap.tiles[cell.index] = nextType;
         if (!immediate) {
           const pos = tileMap.tileToWorldCenter(c.col, c.row);
@@ -541,12 +582,23 @@ export class HazardManager {
       tc &&
       tc.enabled &&
       tc.trigger === 'on_rescue' &&
-      (tc.shiftOn === 'any' || tc.shiftOn === rescueKind) &&
-      !this._activeTectonicWarning &&
-      (tc.maxShifts === null || this._tectonicShiftsExecuted < tc.maxShifts)
+      (tc.shiftOn === 'any' || tc.shiftOn === rescueKind)
     ) {
-      this._rescueTriggerCount += Math.max(1, count);
-      if (this._rescueTriggerCount >= tc.minRescues) {
+      const increment = Math.max(1, count);
+      for (let i = 0; i < increment; i++) {
+        this._rescueTriggerCount += 1;
+        const scheduledTotal =
+          this._tectonicShiftsExecuted +
+          this._pendingRescueShifts +
+          (this._activeTectonicWarning ? 1 : 0);
+        const withinLimit = tc.maxShifts === null || scheduledTotal < tc.maxShifts;
+        if (this._rescueTriggerCount >= tc.minRescues && withinLimit) {
+          this._pendingRescueShifts += 1;
+        }
+      }
+
+      if (!this._activeTectonicWarning && this._pendingRescueShifts > 0) {
+        this._pendingRescueShifts -= 1;
         this._beginTectonicWarning(tileMap, fsm, events);
       }
     }
@@ -588,13 +640,35 @@ export class HazardManager {
             cell.telegraphIntensity = Math.max(cell.telegraphIntensity, intensity);
           }
         }
+        if (bh.wallSwap) {
+          const nextIsOpen = !bh.isOpen;
+          for (const coord of bh.wallSwap.openAsWallCells) {
+            const cell = tileMap.getCell(coord.col, coord.row);
+            if (cell) {
+              cell.telegraphIntensity = Math.max(cell.telegraphIntensity, intensity);
+              cell.shiftTarget = nextIsOpen ? 'closing' : 'opening';
+            }
+          }
+          for (const coord of bh.wallSwap.closeAsWallCells) {
+            const cell = tileMap.getCell(coord.col, coord.row);
+            if (cell) {
+              cell.telegraphIntensity = Math.max(cell.telegraphIntensity, intensity);
+              cell.shiftTarget = nextIsOpen ? 'opening' : 'closing';
+            }
+          }
+        }
         if (!bh.warningActive) {
           bh.warningActive = true;
+          const warnCells = [
+            ...bh.resolvedCells,
+            ...(bh.wallSwap ? [...bh.wallSwap.openAsWallCells, ...bh.wallSwap.closeAsWallCells] : []),
+          ].map((c) => ({ col: c.col, row: c.row }));
           events.bulkheadWarnings.push({
             id: bh.id,
             channel: bh.channel,
             nextOpen: !bh.isOpen,
             countdown: bh.timer,
+            cells: warnCells,
           });
         }
       }
@@ -754,6 +828,13 @@ export class HazardManager {
     }
 
     if (tc.trigger === 'on_rescue') {
+      if (
+        this._pendingRescueShifts > 0 &&
+        (tc.maxShifts === null || this._tectonicShiftsExecuted < tc.maxShifts)
+      ) {
+        this._pendingRescueShifts -= 1;
+        this._beginTectonicWarning(tileMap, fsm, events);
+      }
       return;
     }
 
@@ -826,12 +907,28 @@ export class HazardManager {
 
     for (let r = cell.row - 1; r <= cell.row + 1; r++) {
       for (let c = cell.col - 1; c <= cell.col + 1; c++) {
+        if (c === cell.col && r === cell.row) {
+          continue;
+        }
         const neighbor = tileMap.getCell(c, r);
-        if (neighbor && neighbor.type === TILE_TYPES.PILLAR && !neighbor.destroyed) {
+        if (!neighbor) {
+          continue;
+        }
+        if (neighbor.type === TILE_TYPES.PILLAR && !neighbor.destroyed) {
           const res = tileMap.damagePillar(c, r, 55);
           if (res.destroyedNow) {
             this.applyTremorStress(tileMap, 0.35, 1);
           }
+        } else if (
+          this.chainReactionStress > 0 &&
+          !neighbor.collapsed &&
+          (neighbor.type === TILE_TYPES.UNSTABLE || neighbor.type === TILE_TYPES.WEAK_WALL)
+        ) {
+          const isOrthogonal = Math.abs(c - cell.col) + Math.abs(r - cell.row) === 1;
+          const chainImpulse = isOrthogonal
+            ? this.chainReactionStress
+            : this.chainReactionStress * 0.65;
+          this._applyCellStress(neighbor, chainImpulse, tileMap, { deferCascade: true });
         }
       }
     }
@@ -938,8 +1035,23 @@ export class HazardManager {
       return events;
     }
 
-    this.sonarFatigue = Math.max(0, this.sonarFatigue - dt * 0.28);
+    this.sonarFatigue = Math.max(0, this.sonarFatigue - dt * this.sonarFatigueDecay);
     this.cameraShake = Math.max(0, this.cameraShake - dt * 1.4);
+
+    if (tileMap && this._cascadeQueue.length > 0) {
+      const remainingQueue = [];
+      for (const entry of this._cascadeQueue) {
+        entry.remaining -= dt;
+        if (entry.remaining <= 0) {
+          if (!entry.cell.collapsed) {
+            this._pendingCollapses.push(entry.cell);
+          }
+        } else {
+          remainingQueue.push(entry);
+        }
+      }
+      this._cascadeQueue = remainingQueue;
+    }
 
     if (tileMap) {
       for (const meta of this._cellTimers.values()) {
@@ -984,16 +1096,19 @@ export class HazardManager {
 
         const meta = this._getCellRuntime(cell);
 
+        if (cell.stress >= STRESS_COLLAPSE_THRESHOLD) {
+          const queuedCascade = this._cascadeQueue.some((entry) => entry.cell === cell);
+          if (!queuedCascade && !this._pendingCollapses.includes(cell)) {
+            this._pendingCollapses.push(cell);
+          }
+          continue;
+        }
+
         if (!meta.touchedRecently && cell.stress > 0) {
           const floor = meta.fractured ? STRESS_TELEGRAPH_THRESHOLD : 0;
           if (cell.stress > floor) {
             cell.stress = Math.max(floor, cell.stress - dt * 0.035);
           }
-        }
-
-        if (cell.stress >= STRESS_COLLAPSE_THRESHOLD) {
-          this._pendingCollapses.push(cell);
-          continue;
         }
 
         if (cell.stress >= STRESS_TELEGRAPH_THRESHOLD) {

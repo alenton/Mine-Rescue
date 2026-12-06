@@ -13,7 +13,7 @@ import { findNearestBraceablePillar } from './engine/collision.js';
 import { WorkerManager } from './engine/workers.js';
 import { HazardManager } from './engine/hazards.js';
 import { OxygenPressureSystem } from './engine/oxygen.js';
-import { SonarSystem } from './engine/sonar.js';
+import { SonarSystem, SONAR_DEFAULT_COOLDOWN } from './engine/sonar.js';
 import { GameRenderer } from './render/renderer.js';
 import { MineAudioSynth } from './audio/synth.js';
 import { getLevelConfig, buildLevelTileMap } from './config/levels.js';
@@ -614,12 +614,23 @@ export function createGameRuntime({
       stressMultiplier: cfg.stressMultiplier,
       collapseDamage: cfg.collapseDamage,
       boulderCount: cfg.boulderCount,
+      chainReactionStress:
+        typeof cfg.chainReactionStress === 'number' ? cfg.chainReactionStress : 0,
+      chainReactionDelay:
+        typeof cfg.chainReactionDelay === 'number' ? cfg.chainReactionDelay : 0.14,
+      sonarStressMultiplier:
+        typeof cfg.sonarStressMultiplier === 'number' ? cfg.sonarStressMultiplier : 1.0,
+      sonarFatigueDecay:
+        typeof cfg.sonarFatigueDecay === 'number' ? cfg.sonarFatigueDecay : 0.28,
       bulkheads: cfg.bulkheads || [],
       tectonicShifts: cfg.tectonicShifts || null,
     });
     hazards.reset(tileMap);
     oxygen.loadCanisters(cfg.canisters || []);
+    sonar.cooldown =
+      typeof cfg.sonarCooldown === 'number' ? cfg.sonarCooldown : SONAR_DEFAULT_COOLDOWN;
     sonar.reset();
+    renderer.setLightingProfile(cfg.lighting || null);
     renderer.resetFog();
     renderer.resetEffects();
   };

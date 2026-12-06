@@ -18,6 +18,15 @@ const MAX_FX_PARTICLES = 320;
 const MAX_RIPPLE_RINGS = 32;
 const MAX_SHAKE_OFFSET = 8.5;
 
+export const DEFAULT_LIGHTING_PROFILE = Object.freeze({
+  headlampRange: 255,
+  headlampFov: 0.92,
+  ambientRadius: 50,
+  darknessAlpha: 0.93,
+  lanternRadiusScale: 1.0,
+  workerGlowScale: 1.0,
+});
+
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
@@ -90,6 +99,55 @@ export class GameRenderer {
     this.shakeOffset = { x: 0, y: 0 };
     this._fxSeed = 1;
     this._seenWorkerReveals = new Set();
+    this.lightingProfile = { ...DEFAULT_LIGHTING_PROFILE };
+  }
+
+  setLightingProfile(profile = null) {
+    if (!profile || typeof profile !== 'object') {
+      this.lightingProfile = { ...DEFAULT_LIGHTING_PROFILE };
+      return this.lightingProfile;
+    }
+    this.lightingProfile = {
+      headlampRange: clamp(
+        typeof profile.headlampRange === 'number' ? profile.headlampRange : DEFAULT_LIGHTING_PROFILE.headlampRange,
+        80,
+        420
+      ),
+      headlampFov: clamp(
+        typeof profile.headlampFov === 'number' ? profile.headlampFov : DEFAULT_LIGHTING_PROFILE.headlampFov,
+        0.35,
+        1.6
+      ),
+      ambientRadius: clamp(
+        typeof profile.ambientRadius === 'number' ? profile.ambientRadius : DEFAULT_LIGHTING_PROFILE.ambientRadius,
+        16,
+        110
+      ),
+      darknessAlpha: clamp(
+        typeof profile.darknessAlpha === 'number' ? profile.darknessAlpha : DEFAULT_LIGHTING_PROFILE.darknessAlpha,
+        0.65,
+        0.995
+      ),
+      lanternRadiusScale: clamp(
+        typeof profile.lanternRadiusScale === 'number' ? profile.lanternRadiusScale : DEFAULT_LIGHTING_PROFILE.lanternRadiusScale,
+        0.3,
+        1.6
+      ),
+      workerGlowScale: clamp(
+        typeof profile.workerGlowScale === 'number' ? profile.workerGlowScale : DEFAULT_LIGHTING_PROFILE.workerGlowScale,
+        0.2,
+        1.6
+      ),
+    };
+    return this.lightingProfile;
+  }
+
+  resetLightingProfile() {
+    return this.setLightingProfile(null);
+  }
+
+  getLightingProfile() {
+    return { ...this.lightingProfile };
   }
 
   _nextRand() {
@@ -295,7 +353,16 @@ export class GameRenderer {
         this.triggerShakeFromSource(imp.x, imp.y, px, py, 0.42, 0.24);
       }
       for (const bw of hazardEvents.bulkheadWarnings || []) {
-        if (tileMap && bw.channel) {
+        if (Array.isArray(bw.cells) && bw.cells.length > 0) {
+          for (const coord of bw.cells) {
+            this.emitBulkheadSparks(
+              coord.col * TILE_SIZE + TILE_SIZE * 0.5,
+              coord.row * TILE_SIZE + TILE_SIZE * 0.5,
+              5,
+              { warningOnly: true }
+            );
+          }
+        } else if (tileMap && bw.channel) {
           for (const cell of tileMap.findTilesByType(TILE_TYPES.GATE)) {
             if (cell.gateChannel === bw.channel) {
               const center = tileMap.tileToWorldCenter(cell.col, cell.row);
@@ -1160,7 +1227,8 @@ export class GameRenderer {
     lctx.clearRect(0, 0, this.width, this.height);
 
     const criticalDarkBoost = hud && hud.alerts && hud.alerts.criticalOxygen ? 0.03 : 0;
-    lctx.fillStyle = `rgba(3, 5, 10, ${(0.93 + criticalDarkBoost).toFixed(3)})`;
+    const baseDark = this.lightingProfile ? this.lightingProfile.darknessAlpha : 0.93;
+    lctx.fillStyle = `rgba(3, 5, 10, ${clamp(baseDark + criticalDarkBoost, 0.65, 0.995).toFixed(3)})`;
     lctx.fillRect(0, 0, this.width, this.height);
 
     lctx.globalCompositeOperation = 'destination-out';
@@ -1175,11 +1243,13 @@ export class GameRenderer {
       }
     }
 
+    const lanternScale = this.lightingProfile ? this.lightingProfile.lanternRadiusScale : 1.0;
+    const workerGlowScale = this.lightingProfile ? this.lightingProfile.workerGlowScale : 1.0;
     const lanterns = this._getExtractionLanternPoints(tileMap);
     for (let i = 0; i < lanterns.length; i++) {
       const lp = lanterns[i];
       const pulse = 0.92 + 0.08 * Math.sin(simTime * 2.8 + i);
-      const radius = 104 * pulse;
+      const radius = 104 * lanternScale * pulse;
       const grad = lctx.createRadialGradient(lp.x, lp.y, 8, lp.x, lp.y, radius);
       grad.addColorStop(0, 'rgba(255, 255, 255, 0.94)');
       grad.addColorStop(0.45, 'rgba(255, 255, 255, 0.55)');
@@ -1199,8 +1269,8 @@ export class GameRenderer {
 
         if (w.state === WORKER_STATES.TRAPPED) {
           const pulseBoost = w.beaconPulse || 0;
-          baseRadius = (w.panicked ? 38 : 30) + pulseBoost * 24;
-          peakAlpha = (w.panicked ? 0.56 : 0.4) + pulseBoost * 0.38;
+          baseRadius = ((w.panicked ? 38 : 30) + pulseBoost * 24) * workerGlowScale;
+          peakAlpha = ((w.panicked ? 0.56 : 0.4) + pulseBoost * 0.38) * Math.min(1, workerGlowScale + 0.25);
         } else if (w.state === WORKER_STATES.FOLLOWING) {
           baseRadius = 40;
           peakAlpha = 0.65;
@@ -1905,10 +1975,10 @@ export class GameRenderer {
         : { x: player.x, y: player.y };
 
       visibility = computeHeadlampVisibility(playerPos.x, playerPos.y, aimAngle, tileMap, {
-        fov: 0.92,
-        range: 255,
+        fov: this.lightingProfile.headlampFov,
+        range: this.lightingProfile.headlampRange,
         rayCount: 44,
-        ambientRadius: 50,
+        ambientRadius: this.lightingProfile.ambientRadius,
       });
       this._lastVisibility = visibility;
 
