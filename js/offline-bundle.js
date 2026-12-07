@@ -8341,10 +8341,10 @@ const MAX_FX_PARTICLES = 320;
 const MAX_RIPPLE_RINGS = 32;
 const MAX_SHAKE_OFFSET = 8.5;
 const DEFAULT_LIGHTING_PROFILE = Object.freeze({
-  headlampRange: 255,
-  headlampFov: 0.92,
-  ambientRadius: 50,
-  darknessAlpha: 0.93,
+  headlampRange: 270,
+  headlampFov: 0.96,
+  ambientRadius: 60,
+  darknessAlpha: 0.85,
   lanternRadiusScale: 1.0,
   workerGlowScale: 1.0,
 });
@@ -8937,14 +8937,14 @@ class GameRenderer {
     if (visibility && visibility.visibleTileSet) {
       for (const idx of visibility.visibleTileSet) {
         if (idx >= 0 && idx < this.exploredTiles.length) {
-          this.exploredTiles[idx] = Math.max(this.exploredTiles[idx], 0.24);
+          this.exploredTiles[idx] = Math.max(this.exploredTiles[idx], 0.42);
         }
       }
     }
     if (sonar && typeof sonar.getHighlightedTiles === 'function') {
       for (const hl of sonar.getHighlightedTiles()) {
         if (hl.index >= 0 && hl.index < this.exploredTiles.length) {
-          this.exploredTiles[hl.index] = Math.max(this.exploredTiles[hl.index], 0.16);
+          this.exploredTiles[hl.index] = Math.max(this.exploredTiles[hl.index], 0.28);
         }
       }
     }
@@ -8954,36 +8954,101 @@ class GameRenderer {
     if (!tileMap) {
       return [];
     }
+    const points = [];
+    const seen = new Set();
     const extractionCells = tileMap.findTilesByType(TILE_TYPES.EXTRACTION);
-    return extractionCells.map((cell) => {
+    for (const cell of extractionCells) {
       const center = tileMap.tileToWorldCenter(cell.col, cell.row);
-      return {
+      const key = `${cell.col},${cell.row}`;
+      seen.add(key);
+      points.push({
         col: cell.col,
         row: cell.row,
         x: center.x,
         y: center.y,
-      };
-    });
+        kind: 'extraction',
+      });
+    }
+
+    // Add sparse wall-mounted mine work lanterns along open drift junctions for spatial depth
+    for (let r = 2; r < GRID_ROWS - 2; r += 3) {
+      for (let c = 3; c < GRID_COLS - 3; c += 5) {
+        const cell = tileMap.getCell(c, r);
+        if (!cell || tileMap.isSolid(c, r)) continue;
+        const nearRockWall =
+          tileMap.isSolid(c, r - 1) ||
+          tileMap.isSolid(c - 1, r) ||
+          tileMap.isSolid(c + 1, r) ||
+          tileMap.isSolid(c, r + 1);
+        if (!nearRockWall || hash2D(c * 7, r * 11) < 0.35) continue;
+        const key = `${c},${r}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const center = tileMap.tileToWorldCenter(c, r);
+        points.push({
+          col: c,
+          row: r,
+          x: center.x,
+          y: center.y,
+          kind: 'drift',
+        });
+      }
+    }
+    return points;
+  }
+
+  _drawMineDriftTrackOverlay(ctx, tileMap, cell, tx, ty) {
+    if (!tileMap || cell.type !== TILE_TYPES.EMPTY) {
+      return;
+    }
+    const col = cell.col;
+    const row = cell.row;
+    const leftOpen = !tileMap.isSolid(col - 1, row);
+    const rightOpen = !tileMap.isSolid(col + 1, row);
+    const upOpen = !tileMap.isSolid(col, row - 1);
+    const downOpen = !tileMap.isSolid(col, row + 1);
+
+    const horizontalCorridor =
+      (row === 9 || row === 10 || row === 3 || row === 16) &&
+      leftOpen &&
+      rightOpen &&
+      (tileMap.isSolid(col, row - 1) || tileMap.isSolid(col, row + 1));
+    const verticalShaft =
+      (col === 3 || col === 8 || col === 15 || col === 22) &&
+      upOpen &&
+      downOpen &&
+      !horizontalCorridor &&
+      (tileMap.isSolid(col - 1, row) || tileMap.isSolid(col + 1, row));
+
+    if (horizontalCorridor) {
+      ctx.fillStyle = '#3d291a';
+      for (let ox = 3; ox < TILE_SIZE; ox += 8) {
+        ctx.fillRect(tx + ox, ty + 8, 3, TILE_SIZE - 16);
+      }
+      ctx.fillStyle = '#5a636e';
+      ctx.fillRect(tx, ty + 10, TILE_SIZE, 2);
+      ctx.fillRect(tx, ty + TILE_SIZE - 12, TILE_SIZE, 2);
+      ctx.fillStyle = '#8b95a1';
+      ctx.fillRect(tx, ty + 10, TILE_SIZE, 1);
+      ctx.fillRect(tx, ty + TILE_SIZE - 12, TILE_SIZE, 1);
+    } else if (verticalShaft) {
+      ctx.fillStyle = '#3d291a';
+      for (let oy = 3; oy < TILE_SIZE; oy += 8) {
+        ctx.fillRect(tx + 8, ty + oy, TILE_SIZE - 16, 3);
+      }
+      ctx.fillStyle = '#5a636e';
+      ctx.fillRect(tx + 10, ty, 2, TILE_SIZE);
+      ctx.fillRect(tx + TILE_SIZE - 12, ty, 2, TILE_SIZE);
+      ctx.fillStyle = '#8b95a1';
+      ctx.fillRect(tx + 10, ty, 1, TILE_SIZE);
+      ctx.fillRect(tx + TILE_SIZE - 12, ty, 1, TILE_SIZE);
+    }
   }
 
   _renderFloorAndWalls(ctx, tileMap, simTime) {
-    ctx.fillStyle = '#0b1018';
+    // Subterranean earthen mine bedrock base
+    ctx.fillStyle = '#16120f';
     ctx.fillRect(0, 0, this.width, this.height);
-
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.05)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let c = 0; c <= GRID_COLS; c++) {
-      const x = c * TILE_SIZE + 0.5;
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, this.height);
-    }
-    for (let r = 0; r <= GRID_ROWS; r++) {
-      const y = r * TILE_SIZE + 0.5;
-      ctx.moveTo(0, y);
-      ctx.lineTo(this.width, y);
-    }
-    ctx.stroke();
 
     if (!tileMap) {
       return;
@@ -8996,18 +9061,33 @@ class GameRenderer {
       const h = hash2D(cell.col, cell.row);
 
       if (cell.type === TILE_TYPES.EMPTY) {
-        if ((cell.col + cell.row) % 2 === 0) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.015)';
-          ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-        }
-        if (h > 0.45) {
-          ctx.fillStyle = 'rgba(148, 163, 184, 0.07)';
+        // Organic compacted earth & gravel tunnel floor variation
+        const earthTone = h > 0.68 ? '#1c1713' : h < 0.28 ? '#14100d' : '#181310';
+        ctx.fillStyle = earthTone;
+        ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
+
+        // Subtle dirt pebbles & mineral dust
+        if (h > 0.25) {
+          ctx.fillStyle = 'rgba(138, 114, 92, 0.16)';
           ctx.fillRect(tx + Math.floor(h * 18) + 4, ty + Math.floor(((h * 17) % 1) * 18) + 4, 2, 2);
-          ctx.fillRect(tx + Math.floor(((h * 31) % 1) * 20) + 6, ty + Math.floor(((h * 11) % 1) * 18) + 8, 2, 1);
+          ctx.fillRect(tx + Math.floor(((h * 31) % 1) * 20) + 5, ty + Math.floor(((h * 11) % 1) * 18) + 8, 2, 1);
+          ctx.fillStyle = 'rgba(58, 44, 34, 0.35)';
+          ctx.fillRect(tx + Math.floor(((h * 23) % 1) * 16) + 7, ty + Math.floor(((h * 13) % 1) * 16) + 9, 4, 2);
         }
+
+        // Weathered narrow-gauge mine tracks along primary drifts
+        this._drawMineDriftTrackOverlay(ctx, tileMap, cell, tx, ty);
+
+        // Cavern depth occlusion along rock edges
         if (tileMap.isSolid(cell.col, cell.row - 1)) {
-          ctx.fillStyle = 'rgba(2, 4, 8, 0.45)';
-          ctx.fillRect(tx, ty, TILE_SIZE, 5);
+          ctx.fillStyle = 'rgba(4, 3, 2, 0.56)';
+          ctx.fillRect(tx, ty, TILE_SIZE, 7);
+          ctx.fillStyle = 'rgba(62, 46, 34, 0.22)';
+          ctx.fillRect(tx, ty + 7, TILE_SIZE, 2);
+        }
+        if (tileMap.isSolid(cell.col - 1, cell.row)) {
+          ctx.fillStyle = 'rgba(4, 3, 2, 0.35)';
+          ctx.fillRect(tx, ty, 4, TILE_SIZE);
         }
       } else if (cell.type === TILE_TYPES.WALL) {
         wallCells.push(cell);
@@ -9043,38 +9123,56 @@ class GameRenderer {
       }
     }
 
+    // Wall-mounted warm mine lantern sconces at key drift junctions
+    const lanterns = this._getExtractionLanternPoints(tileMap);
+    for (let i = 0; i < lanterns.length; i++) {
+      const lp = lanterns[i];
+      if (lp.kind !== 'drift') continue;
+      const flicker = 0.78 + 0.22 * Math.sin(simTime * 6.5 + i * 2.1);
+      ctx.fillStyle = '#3b2618';
+      ctx.fillRect(lp.x - 3, lp.y - 12, 6, 3);
+      ctx.fillStyle = `rgba(251, 191, 36, ${flicker.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(lp.x, lp.y - 8, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Scattered mineral ore glints (gold/copper/pyrite) inside deep bedrock
     if (wallCells.length > 0) {
-      ctx.fillStyle = 'rgba(217, 119, 6, 0.22)';
       for (const wc of wallCells) {
         if (wc.rubble) continue;
         const h = hash2D(wc.col * 3, wc.row * 5);
-        if (h > 0.78) {
+        if (h > 0.74) {
           const tx = wc.col * TILE_SIZE;
           const ty = wc.row * TILE_SIZE;
-          ctx.fillRect(tx + Math.floor(h * 20) + 5, ty + Math.floor(((h * 13) % 1) * 18) + 6, 2, 2);
+          ctx.fillStyle = h > 0.9 ? 'rgba(245, 158, 11, 0.36)' : 'rgba(180, 120, 68, 0.28)';
+          ctx.fillRect(tx + Math.floor(h * 18) + 6, ty + Math.floor(((h * 13) % 1) * 16) + 7, 3, 2);
+          ctx.fillRect(tx + Math.floor(((h * 29) % 1) * 16) + 7, ty + Math.floor(((h * 17) % 1) * 14) + 11, 2, 2);
         }
       }
     }
   }
 
   _drawBedrockStrataTile(ctx, tx, ty, cell, tileMap, h) {
-    ctx.fillStyle = '#141c28';
+    // Rich warm subterranean limestone / shale / basalt strata
+    ctx.fillStyle = h > 0.5 ? '#261f1a' : '#211b16';
     ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
 
-    const offsetA = Math.floor(h * 6);
-    const offsetB = Math.floor(((h * 7) % 1) * 6);
-    ctx.fillStyle = '#1b2636';
-    ctx.fillRect(tx, ty + 4 + offsetA, TILE_SIZE, 6);
-    ctx.fillStyle = '#0f151f';
-    ctx.fillRect(tx, ty + 15 + offsetB, TILE_SIZE, 5);
-    ctx.fillStyle = '#223044';
-    ctx.fillRect(tx + 2, ty + 23, TILE_SIZE - 4, 4);
+    const offsetA = Math.floor(h * 5);
+    const offsetB = Math.floor(((h * 7) % 1) * 5);
+    ctx.fillStyle = '#2f2620';
+    ctx.fillRect(tx, ty + 3 + offsetA, TILE_SIZE, 7);
+    ctx.fillStyle = '#191410';
+    ctx.fillRect(tx, ty + 14 + offsetB, TILE_SIZE, 6);
+    ctx.fillStyle = '#362c24';
+    ctx.fillRect(tx + 2, ty + 23, TILE_SIZE - 4, 5);
 
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    // Chiseled sedimentary strata cracks
+    ctx.strokeStyle = 'rgba(180, 150, 120, 0.14)';
     ctx.beginPath();
-    ctx.moveTo(tx + 3 + offsetA, ty + 3);
-    ctx.lineTo(tx + 14 + offsetB, ty + 15);
-    ctx.lineTo(tx + 24, ty + 28 - offsetA);
+    ctx.moveTo(tx + 2 + offsetA, ty + 4);
+    ctx.lineTo(tx + 14 + offsetB, ty + 14);
+    ctx.lineTo(tx + 26, ty + 27 - offsetA);
     ctx.stroke();
 
     const topExposed = !tileMap.isSolid(cell.col, cell.row - 1);
@@ -9082,57 +9180,79 @@ class GameRenderer {
     const leftExposed = !tileMap.isSolid(cell.col - 1, cell.row);
     const rightExposed = !tileMap.isSolid(cell.col + 1, cell.row);
 
+    // Sculpted rugged cavern rim faces bordering open shafts
     if (topExposed) {
-      ctx.fillStyle = '#2d3e56';
-      ctx.fillRect(tx, ty, TILE_SIZE, 3);
+      ctx.fillStyle = '#534336';
+      ctx.fillRect(tx, ty, TILE_SIZE, 4);
+      ctx.fillStyle = '#6c5848';
+      ctx.fillRect(tx + 3 + offsetA, ty, 12, 2);
+      ctx.fillRect(tx + 19, ty, 9, 2);
     }
     if (bottomExposed) {
-      ctx.fillStyle = '#080b10';
-      ctx.fillRect(tx, ty + TILE_SIZE - 3, TILE_SIZE, 3);
+      ctx.fillStyle = '#120e0b';
+      ctx.fillRect(tx, ty + TILE_SIZE - 4, TILE_SIZE, 4);
+      // Timber/rock overhang lip along south faces
+      ctx.fillStyle = '#3b2e24';
+      ctx.fillRect(tx + 2, ty + TILE_SIZE - 7, 13, 3);
+      ctx.fillRect(tx + 18, ty + TILE_SIZE - 6, 11, 2);
     }
     if (leftExposed) {
-      ctx.fillStyle = '#243247';
-      ctx.fillRect(tx, ty, 2, TILE_SIZE);
+      ctx.fillStyle = '#47392e';
+      ctx.fillRect(tx, ty, 3, TILE_SIZE);
+      ctx.fillStyle = '#5e4c3d';
+      ctx.fillRect(tx, ty + 6 + offsetB, 2, 11);
     }
     if (rightExposed) {
-      ctx.fillStyle = '#0a0f17';
-      ctx.fillRect(tx + TILE_SIZE - 2, ty, 2, TILE_SIZE);
+      ctx.fillStyle = '#15110d';
+      ctx.fillRect(tx + TILE_SIZE - 3, ty, 3, TILE_SIZE);
+    }
+
+    // Subtle wooden mine shoring beam on select horizontal cavern roof openings
+    if (bottomExposed && (cell.col % 4 === 0) && cell.row > 0 && cell.row < GRID_ROWS - 1) {
+      ctx.fillStyle = '#4c321d';
+      ctx.fillRect(tx + 2, ty + TILE_SIZE - 5, TILE_SIZE - 4, 4);
+      ctx.fillStyle = '#68452a';
+      ctx.fillRect(tx + 3, ty + TILE_SIZE - 5, TILE_SIZE - 6, 1);
     }
   }
 
   _drawCollapsedRubbleTile(ctx, tx, ty, h) {
-    ctx.fillStyle = '#1c1511';
+    ctx.fillStyle = '#1b1511';
     ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
 
-    ctx.fillStyle = '#3d2f25';
+    ctx.fillStyle = '#453528';
     ctx.fillRect(tx + 2, ty + 4, 13, 12);
     ctx.fillRect(tx + 16, ty + 14, 13, 14);
-    ctx.fillStyle = '#4e3c2f';
+    ctx.fillStyle = '#574333';
     ctx.fillRect(tx + 14, ty + 3, 14, 10);
     ctx.fillRect(tx + 4, ty + 17, 11, 11);
 
-    ctx.strokeStyle = '#6b5240';
+    ctx.strokeStyle = '#735843';
     ctx.strokeRect(tx + 2.5, ty + 4.5, 12, 11);
     ctx.strokeRect(tx + 16.5, ty + 14.5, 12, 13);
 
     if (h > 0.4) {
-      ctx.fillStyle = '#271e18';
+      ctx.fillStyle = '#2b211a';
       ctx.fillRect(tx + 10, ty + 11, 9, 8);
     }
   }
 
   _drawUnstableTunnelTile(ctx, tx, ty, cell, h) {
-    ctx.fillStyle = '#161311';
+    // Cracked earthen drift with wooden overhead mine cribbing
+    ctx.fillStyle = '#1b1612';
     ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
 
-    ctx.fillStyle = '#38271a';
-    ctx.fillRect(tx + 1, ty + 1, TILE_SIZE - 2, 4);
-    ctx.fillRect(tx + 1, ty + TILE_SIZE - 5, TILE_SIZE - 2, 4);
-    ctx.fillStyle = '#4c3523';
-    ctx.fillRect(tx + 3, ty + 2, 4, 2);
-    ctx.fillRect(tx + TILE_SIZE - 7, ty + 2, 4, 2);
+    // Timber cross-beams (lagging)
+    ctx.fillStyle = '#523722';
+    ctx.fillRect(tx + 1, ty + 2, TILE_SIZE - 2, 4);
+    ctx.fillRect(tx + 1, ty + TILE_SIZE - 6, TILE_SIZE - 2, 4);
+    ctx.fillStyle = '#6b492e';
+    ctx.fillRect(tx + 3, ty + 2, 5, 2);
+    ctx.fillRect(tx + TILE_SIZE - 8, ty + 2, 5, 2);
+    ctx.fillRect(tx + 3, ty + TILE_SIZE - 6, 5, 2);
+    ctx.fillRect(tx + TILE_SIZE - 8, ty + TILE_SIZE - 6, 5, 2);
 
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.16)';
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.20)';
     ctx.strokeRect(tx + 1.5, ty + 1.5, TILE_SIZE - 3, TILE_SIZE - 3);
 
     if (cell.fractured || cell.stress >= 0.3) {
@@ -9158,18 +9278,18 @@ class GameRenderer {
 
   _drawWeakWallTile(ctx, tx, ty, cell, h) {
     if (cell.collapsed) {
-      ctx.fillStyle = '#151312';
+      ctx.fillStyle = '#171310';
       ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-      ctx.fillStyle = '#342a24';
+      ctx.fillStyle = '#3b2e26';
       ctx.fillRect(tx + 4, ty + 21, 7, 6);
       ctx.fillRect(tx + 21, ty + 5, 6, 7);
       ctx.fillRect(tx + 13, ty + 14, 5, 5);
       return;
     }
 
-    ctx.fillStyle = '#241d1b';
+    ctx.fillStyle = '#29201b';
     ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
-    ctx.fillStyle = '#332824';
+    ctx.fillStyle = '#3c2e26';
     ctx.fillRect(tx + 2, ty + 4, TILE_SIZE - 4, 7);
     ctx.fillRect(tx + 3, ty + 18, TILE_SIZE - 6, 8);
     ctx.strokeStyle = '#78350f';
@@ -9188,18 +9308,23 @@ class GameRenderer {
   }
 
   _drawExtractionTile(ctx, tx, ty, simTime) {
-    ctx.fillStyle = '#131d19';
+    // Timbered & iron-grated mine elevator hoist shaft
+    ctx.fillStyle = '#1c1813';
     ctx.fillRect(tx, ty, TILE_SIZE, TILE_SIZE);
 
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(tx + 4, ty + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+    ctx.fillStyle = '#2b241c';
+    ctx.fillRect(tx + 3, ty + 3, TILE_SIZE - 6, TILE_SIZE - 6);
 
-    ctx.strokeStyle = '#334155';
+    ctx.strokeStyle = '#524538';
     ctx.beginPath();
-    for (let x = 8; x <= 24; x += 4) {
-      ctx.moveTo(tx + x + 0.5, ty + 6);
-      ctx.lineTo(tx + x + 0.5, ty + TILE_SIZE - 6);
+    for (let x = 7; x <= 25; x += 4) {
+      ctx.moveTo(tx + x + 0.5, ty + 5);
+      ctx.lineTo(tx + x + 0.5, ty + TILE_SIZE - 5);
     }
+    ctx.moveTo(tx + 5, ty + 10.5);
+    ctx.lineTo(tx + TILE_SIZE - 5, ty + 10.5);
+    ctx.moveTo(tx + 5, ty + TILE_SIZE - 10.5);
+    ctx.lineTo(tx + TILE_SIZE - 5, ty + TILE_SIZE - 10.5);
     ctx.stroke();
 
     ctx.strokeStyle = '#f59e0b';
@@ -9582,8 +9707,8 @@ class GameRenderer {
     lctx.clearRect(0, 0, this.width, this.height);
 
     const criticalDarkBoost = hud && hud.alerts && hud.alerts.criticalOxygen ? 0.03 : 0;
-    const baseDark = this.lightingProfile ? this.lightingProfile.darknessAlpha : 0.93;
-    lctx.fillStyle = `rgba(3, 5, 10, ${clamp(baseDark + criticalDarkBoost, 0.65, 0.995).toFixed(3)})`;
+    const baseDark = this.lightingProfile ? this.lightingProfile.darknessAlpha : 0.85;
+    lctx.fillStyle = `rgba(6, 5, 4, ${clamp(baseDark + criticalDarkBoost, 0.65, 0.995).toFixed(3)})`;
     lctx.fillRect(0, 0, this.width, this.height);
 
     lctx.globalCompositeOperation = 'destination-out';
@@ -9603,11 +9728,14 @@ class GameRenderer {
     const lanterns = this._getExtractionLanternPoints(tileMap);
     for (let i = 0; i < lanterns.length; i++) {
       const lp = lanterns[i];
+      const isExtraction = lp.kind === 'extraction';
       const pulse = 0.92 + 0.08 * Math.sin(simTime * 2.8 + i);
-      const radius = 104 * lanternScale * pulse;
-      const grad = lctx.createRadialGradient(lp.x, lp.y, 8, lp.x, lp.y, radius);
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.94)');
-      grad.addColorStop(0.45, 'rgba(255, 255, 255, 0.55)');
+      const radius = (isExtraction ? 112 : 68) * lanternScale * pulse;
+      const peak = isExtraction ? 0.94 : 0.62;
+      const mid = isExtraction ? 0.55 : 0.30;
+      const grad = lctx.createRadialGradient(lp.x, lp.y, 6, lp.x, lp.y, radius);
+      grad.addColorStop(0, `rgba(255, 255, 255, ${peak})`);
+      grad.addColorStop(0.45, `rgba(255, 255, 255, ${mid})`);
       grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
       lctx.fillStyle = grad;
       lctx.beginPath();
@@ -9743,17 +9871,22 @@ class GameRenderer {
   }
 
   _renderColoredLightBlooms(ctx, { playerPos, tileMap, visibility, workers, oxygen, simTime }) {
+    const lanternScale = this.lightingProfile ? this.lightingProfile.lanternRadiusScale : 1.0;
     const lanterns = this._getExtractionLanternPoints(tileMap);
     for (let i = 0; i < lanterns.length; i++) {
       const lp = lanterns[i];
+      const isExtraction = lp.kind === 'extraction';
       const pulse = 0.9 + 0.1 * Math.sin(simTime * 2.8 + i);
-      const grad = ctx.createRadialGradient(lp.x, lp.y, 4, lp.x, lp.y, 92 * pulse);
-      grad.addColorStop(0, 'rgba(245, 158, 11, 0.24)');
-      grad.addColorStop(0.5, 'rgba(217, 119, 6, 0.10)');
+      const r = (isExtraction ? 96 : 64) * lanternScale * pulse;
+      const peakA = isExtraction ? 0.24 : 0.16;
+      const midA = isExtraction ? 0.10 : 0.07;
+      const grad = ctx.createRadialGradient(lp.x, lp.y, 4, lp.x, lp.y, r);
+      grad.addColorStop(0, `rgba(245, 158, 11, ${peakA})`);
+      grad.addColorStop(0.5, `rgba(217, 119, 6, ${midA})`);
       grad.addColorStop(1, 'rgba(245, 158, 11, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(lp.x, lp.y, 92 * pulse, 0, Math.PI * 2);
+      ctx.arc(lp.x, lp.y, r, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -10087,13 +10220,13 @@ class GameRenderer {
       : hud.remainingTime < 30
         ? '#f59e0b'
         : '#38bdf8';
-    ctx.fillText(`O2 ${formatClock(hud.remainingTime)}`, timerBoxX + 8, 16);
+    ctx.fillText(`AIR ${formatClock(hud.remainingTime)}`, timerBoxX + 6, 16);
 
-    // Mini O2 fill bar inside timer pod
+    // Mini air/O2 fill bar inside timer pod
     ctx.fillStyle = '#1e293b';
-    ctx.fillRect(timerBoxX + 98, 13, 46, 6);
+    ctx.fillRect(timerBoxX + 102, 13, 42, 6);
     ctx.fillStyle = crimsonTimer ? '#dc2626' : hud.remainingTime < 30 ? '#f59e0b' : '#38bdf8';
-    ctx.fillRect(timerBoxX + 98, 13, Math.round(46 * hud.timeRatio), 6);
+    ctx.fillRect(timerBoxX + 102, 13, Math.round(42 * hud.timeRatio), 6);
 
     // Score on top-right
     ctx.textAlign = 'right';
@@ -10120,17 +10253,17 @@ class GameRenderer {
     ctx.fillText('SONAR [SPACE]', 18, botY);
 
     ctx.fillStyle = '#1e293b';
-    ctx.fillRect(118, this.height - 20, 118, 8);
+    ctx.fillRect(114, this.height - 20, 96, 8);
     ctx.fillStyle = hud.sonarReady ? (sonarHighFatigue ? '#f59e0b' : '#38bdf8') : '#0284c7';
-    ctx.fillRect(118, this.height - 20, Math.round(118 * sonarCharge), 8);
+    ctx.fillRect(114, this.height - 20, Math.round(96 * sonarCharge), 8);
     ctx.strokeStyle = '#334155';
-    ctx.strokeRect(118.5, this.height - 19.5, 117, 7);
+    ctx.strokeRect(114.5, this.height - 19.5, 95, 7);
 
     ctx.font = '11px "Cascadia Mono", Consolas, monospace';
     ctx.fillStyle = hud.sonarReady ? '#bae6fd' : '#64748b';
     ctx.fillText(
       hud.sonarReady ? (sonarHighFatigue ? 'HOT' : 'READY') : `${hud.sonarCooldown.toFixed(1)}s`,
-      244,
+      218,
       botY
     );
 
@@ -10139,28 +10272,28 @@ class GameRenderer {
     const intLow = hud.structuralIntegrity <= 50;
     ctx.font = 'bold 11px "Cascadia Mono", Consolas, monospace';
     ctx.fillStyle = intCritical ? '#f87171' : intLow ? '#fbbf24' : '#e2e8f0';
-    ctx.fillText('STABILITY', 322, botY);
+    ctx.fillText('STABILITY', 284, botY);
 
     ctx.fillStyle = '#1e293b';
-    ctx.fillRect(394, this.height - 20, 140, 8);
+    ctx.fillRect(354, this.height - 20, 108, 8);
     ctx.fillStyle = intCritical ? '#dc2626' : intLow ? '#f59e0b' : '#34d399';
-    ctx.fillRect(394, this.height - 20, Math.round(140 * hud.integrityRatio), 8);
+    ctx.fillRect(354, this.height - 20, Math.round(108 * hud.integrityRatio), 8);
     ctx.strokeStyle = '#334155';
-    ctx.strokeRect(394.5, this.height - 19.5, 139, 7);
+    ctx.strokeRect(354.5, this.height - 19.5, 107, 7);
 
     ctx.font = 'bold 11px "Cascadia Mono", Consolas, monospace';
     ctx.fillStyle = intCritical ? '#fca5a5' : '#cbd5e1';
-    ctx.fillText(`${Math.round(hud.structuralIntegrity)}%`, 542, botY);
+    ctx.fillText(`${Math.round(hud.structuralIntegrity)}%`, 470, botY);
 
-    // Objective & keybinds on bottom-right
+    // Objective & keybinds on bottom-right (plenty of clearance past x=530)
     ctx.textAlign = 'right';
     ctx.font = '11px "Cascadia Mono", Consolas, monospace';
-    ctx.fillStyle = hud.alerts?.allRescued ? '#34d399' : '#64748b';
+    ctx.fillStyle = hud.alerts?.allRescued ? '#34d399' : '#788496';
     const muteTag = muted ? '[M] MUTED' : '[M] AUDIO';
     ctx.fillText(
       hud.alerts?.allRescued
-        ? `ALL MINERS ACCOUNTED — LIFT  |  ${muteTag}  [P] PAUSE  [R] RESET`
-        : `[WASD] MOVE  [E] RESCUE/BRACE  ${muteTag}  [P] PAUSE  [R] RESET`,
+        ? `ALL ACCOUNTED — EXTRACT | ${muteTag} [P] PAUSE [R] RESET`
+        : `[WASD] MOVE [E] RESCUE/BRACE ${muteTag} [P] PAUSE [R] RESET`,
       this.width - 18,
       botY
     );
@@ -10291,19 +10424,19 @@ class GameRenderer {
   }
 
   _renderTitleBackdropPreview(ctx, simTime) {
-    ctx.fillStyle = 'rgba(3, 5, 10, 0.52)';
+    ctx.fillStyle = 'rgba(10, 8, 6, 0.42)';
     ctx.fillRect(0, 32, this.width, this.height - 64);
 
-    // Sweeping ambient headlamp scan across preview geometry
+    // Sweeping ambient headlamp scan across preview mine cavern geometry
     const beamX = this.width * (0.5 + 0.34 * Math.sin(simTime * 0.55));
     const beamY = this.height * (0.5 + 0.16 * Math.cos(simTime * 0.42));
-    const grad = ctx.createRadialGradient(beamX, beamY, 16, beamX, beamY, 240);
-    grad.addColorStop(0, 'rgba(245, 158, 11, 0.14)');
-    grad.addColorStop(0.55, 'rgba(56, 189, 248, 0.06)');
-    grad.addColorStop(1, 'rgba(3, 5, 10, 0)');
+    const grad = ctx.createRadialGradient(beamX, beamY, 16, beamX, beamY, 260);
+    grad.addColorStop(0, 'rgba(245, 158, 11, 0.22)');
+    grad.addColorStop(0.55, 'rgba(180, 120, 60, 0.09)');
+    grad.addColorStop(1, 'rgba(10, 8, 6, 0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.arc(beamX, beamY, 240, 0, Math.PI * 2);
+    ctx.arc(beamX, beamY, 260, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -10311,11 +10444,11 @@ class GameRenderer {
     const { box, pills, ctaButton } = this.getTitleLayout();
     const activeLevel = clamp(selectedLevel || hud.currentLevelIndex || 1, 1, hud.totalLevels || 12);
 
-    ctx.fillStyle = 'rgba(4, 6, 10, 0.62)';
+    ctx.fillStyle = 'rgba(8, 6, 5, 0.50)';
     ctx.fillRect(0, 32, this.width, this.height - 64);
 
     // Main terminal panel
-    ctx.fillStyle = 'rgba(10, 15, 24, 0.94)';
+    ctx.fillStyle = 'rgba(16, 13, 10, 0.92)';
     ctx.fillRect(box.x, box.y, box.w, box.h);
     ctx.strokeStyle = '#f59e0b';
     ctx.lineWidth = 1.5;
@@ -10407,10 +10540,13 @@ class GameRenderer {
     );
 
     if (hud.briefingNote) {
-      ctx.fillStyle = '#94a3b8';
+      ctx.fillStyle = '#cbd5e1';
       ctx.font = '11px "Cascadia Mono", Consolas, monospace';
       const lines = this._wrapTextLines(ctx, hud.briefingNote, box.w - 72);
-      ctx.fillText(lines[0] || '', this.width * 0.5, box.y + 304);
+      ctx.fillText(lines[0] || '', this.width * 0.5, box.y + 300);
+      if (lines[1]) {
+        ctx.fillText(lines[1], this.width * 0.5, box.y + 315);
+      }
     }
 
     // Launch CTA button
